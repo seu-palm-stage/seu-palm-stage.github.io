@@ -19,19 +19,22 @@ PAPER_PUBLICATION_ANCHOR = 'paper-publication-credits'
 CAMPUS_ONLINE = '校内或线上'
 OFFLINE = '线下'
 PROJECT_PARTICIPATION_LIMIT = '同一成员在服务日期重叠时，最多计一项线下项目参与积分和一项校内或线上项目参与积分。'
-PROJECT_PARTICIPATION_DURATION = ('按月计分的项目参与事项按起止日期自动计算完整月数，起止当天均计入。'
-                                  '不足一个月的部分舍去，申请积分为完整月数乘以月度标准。')
+MONTHLY_SCORE_NOTICE = ('按月自动计分的事项根据起止日期计算完整月数，起止当天均计入。'
+                        '不足一个月的部分舍去，申请积分为完整月数乘以月度标准。')
 RESOURCES = '公共资源维护'
 MENTORING = '新人培训'
 MENTOR_MONTHLY = 'mentor-monthly'
 RECRUITMENT_INTERVIEW = 'recruitment-interview'
 MENTORED_PAPER = 'mentored-paper'
+MENTORED_FRONTIER_PAPER = 'mentored-frontier-paper'
+MENTORED_PAPER_KEYS = (MENTORED_PAPER, MENTORED_FRONTIER_PAPER)
 ACADEMIC = '学术活动'
 APPLICATIONS = '项目申请材料撰写'
 OUTREACH = '宣传与资源获取'
 OPERATIONS = '组务轮值与运行协调'
 
-RESOURCE_RATE = '每人参考基础分 2 分/月。请填写分工、服务月份和实际维护内容。'
+RESOURCE_POINTS_PER_MONTH = 2
+RESOURCE_RATE = f'每人参考基础分 {RESOURCE_POINTS_PER_MONTH} 分/月。请填写分工和实际维护内容。'
 OPERATIONS_RATE = '每人参考基础分 4 分/月。请填写轮值月份、分工和实际服务内容。'
 OUTREACH_RATE = '2–5 分/项。请填写完成的事项、成果和申请分值依据。'
 CAMPUS_PROJECT_RULE = '请填写组内项目、实际工作量和交付成果。'
@@ -85,21 +88,24 @@ CREDIT_ITEMS = (
                'SAC Highlight Award 或同等级 15 分、Best Paper 候选或 Best Student Paper 20 分、Best Paper 30 分。'
                '请填写所获荣誉或其他申请依据。'),
     CreditItem('maintain-servers', RESOURCES, '组内服务器和账号管理',
-               f'{RESOURCE_RATE}负责组内 A100 服务器的岗位需在校内。'),
+               f'{RESOURCE_RATE}负责组内 A100 服务器的岗位需在校内。', points_per_month=RESOURCE_POINTS_PER_MONTH),
     CreditItem('maintain-computing-center', RESOURCES, '学校计算中心相关事宜',
-               f'{RESOURCE_RATE}该分工可在线上开展。'),
+               f'{RESOURCE_RATE}该分工可在线上开展。', points_per_month=RESOURCE_POINTS_PER_MONTH),
     CreditItem('maintain-equipment', RESOURCES, '共享设备、电脑、机械臂及公用耗材',
-               f'{RESOURCE_RATE}管理组内电脑和机械臂的岗位需在校内。'),
-    CreditItem('maintain-shared-materials', RESOURCES, '共享代码、数据、文档和操作手册', RESOURCE_RATE),
+               f'{RESOURCE_RATE}管理组内电脑和机械臂的岗位需在校内。', points_per_month=RESOURCE_POINTS_PER_MONTH),
+    CreditItem('maintain-shared-materials', RESOURCES, '共享代码、数据、文档和操作手册', RESOURCE_RATE,
+               points_per_month=RESOURCE_POINTS_PER_MONTH),
     CreditItem(MENTOR_MONTHLY, MENTORING, '带教本科生或研零生',
                '每带教 1 人计 0.5 分/月。担任 mentor 需至少发表 1 篇 CCF-A 类或同等认可度论文，'
                '原则上每周与所带学生开会并及时回应问题。请逐人填写姓名和带教起止日期，按完整月自动计分。'),
     CreditItem(RECRUITMENT_INTERVIEW, MENTORING, '面试有意向进组的学生',
                '每面试 1 人次计 0.5 分，原则上每次至少半小时。每人次填写一行姓名，系统自动汇总积分。'),
     CreditItem(MENTORED_PAPER, MENTORING, '带教发表 CCF-A 类或相当认可度论文',
-               '10 分/篇。请填写学生姓名、论文标题、会议或期刊及实际指导内容。团队带教积分由 mentor 团队商议分配。'),
-    CreditItem('mentored-frontier-paper', MENTORING, '带教发表前沿重要方向论文',
-               '20 分/篇。请填写论文、对应前沿方向和实际指导内容，团队带教积分由 mentor 团队商议分配。'),
+               '10 分/篇。可逐篇填写学生姓名、论文标题和会议或期刊，请在申请理由中说明实际指导内容。'
+               '团队带教积分由 mentor 团队商议分配。'),
+    CreditItem(MENTORED_FRONTIER_PAPER, MENTORING, '带教发表前沿重要方向论文',
+               '20 分/篇。可逐篇填写学生姓名、论文标题、会议或期刊和对应前沿方向，请在申请理由中说明实际指导内容。'
+               '团队带教积分由 mentor 团队商议分配。'),
     CreditItem('lecture-setup', ACADEMIC, '专家讲座设备调试与准备', '1 分/次'),
     CreditItem('lecture-attendance', ACADEMIC, '全程参加课题组邀请的专家讲座', '0.5 分/次'),
     CreditItem('expert-pickup', ACADEMIC, '专家接待 · 机场或火车站接至酒店', '1 分/次'),

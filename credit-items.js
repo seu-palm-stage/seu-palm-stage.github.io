@@ -39,7 +39,7 @@
     const template = form.querySelector(selector('template'));
     const add = form.querySelector(selector('add'));
     const limit = Number(form.getAttribute(`data-${kind}-limit`));
-    const update = () => updateScores(rows.children);
+    const update = () => updateScores?.(rows.children);
 
     function updateRows() {
       add.disabled = rows.children.length >= limit;
@@ -49,7 +49,7 @@
       update();
     }
 
-    for (const row of rows.children) connectRow(row, update);
+    for (const row of rows.children) connectRow?.(row, update);
     add.hidden = false;
     updateRows();
 
@@ -57,7 +57,7 @@
       if (rows.children.length >= limit) return;
       const row = template.content.firstElementChild.cloneNode(true);
       rows.append(row);
-      connectRow(row, update);
+      connectRow?.(row, update);
       updateRows();
       row.querySelector(selector('name')).focus();
     });
@@ -170,6 +170,8 @@
       connectDates(entry);
       const interviews = entry.querySelector('[data-interview-form]');
       if (interviews) connectInterviews(interviews);
+      const papers = entry.querySelector('[data-paper-form]');
+      if (papers) connectRows(papers, 'paper');
     }
   }
 

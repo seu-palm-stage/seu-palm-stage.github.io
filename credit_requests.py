@@ -138,8 +138,8 @@ class ProjectParticipationOverlap(ValueError):
     """A member already has a project participation request in the same mode and date range."""
 
 
-class ProjectDurationError(ValueError):
-    """A monthly project request needs a valid service period."""
+class MonthlyDurationError(ValueError):
+    """A monthly credit request needs a valid service period."""
 
 
 class MentoringCreditError(ValueError):
@@ -330,28 +330,28 @@ def _complete_months(start, end):
     return months - (day < min(start.day, monthrange(year, month)[1]))
 
 
-def _monthly_project(item_key):
+def _monthly_item(item_key):
     item = CREDIT_ITEMS_BY_KEY.get(item_key)
     return item if item is not None and item.points_per_month is not None else None
 
 
-def _project_duration_points(item, start_date, end_date):
+def _monthly_duration_points(item, start_date, end_date):
     if not start_date or not end_date:
-        raise ProjectDurationError('请选择项目参与的开始日期和结束日期。')
+        raise MonthlyDurationError('请选择服务的开始日期和结束日期。')
     try:
         start, end = _activity_dates(start_date, end_date)
     except ValueError:
-        raise ProjectDurationError('请选择有效的项目参与开始日期和结束日期。') from None
+        raise MonthlyDurationError('请选择有效的开始日期和结束日期。') from None
     if end < start:
-        raise ProjectDurationError('项目参与的结束日期不能早于开始日期。')
+        raise MonthlyDurationError('结束日期不能早于开始日期。')
     months = _complete_months(start, end)
     if not months:
-        raise ProjectDurationError('本次项目参与不足一个完整月，无法计算项目积分。')
+        raise MonthlyDurationError('所填服务时段不足一个完整月，本次申请没有可计积分。')
     if item.required_months is not None and months != item.required_months:
-        raise ProjectDurationError(f'此项目事项需填写恰好 {item.required_months} 个完整月的参与日期。')
+        raise MonthlyDurationError(f'此项目事项需填写恰好 {item.required_months} 个完整月的参与日期。')
     points = item.points_per_month * months
     if points > _MAX_POINTS:
-        raise ProjectDurationError('本次项目参与的积分超出可提交范围。')
+        raise MonthlyDurationError('本次申请的积分超出可提交范围。')
     return points
 
 
@@ -435,9 +435,9 @@ def _application_values(
     mentee_rows=None, interview_names=None, mentored_publication=None,
 ):
     mentee_snapshot = interview_snapshot = publication_snapshot = None
-    project = _monthly_project(item_key)
-    if project is not None:
-        requested_points = _project_duration_points(project, start_date, end_date)
+    monthly_item = _monthly_item(item_key)
+    if monthly_item is not None:
+        requested_points = _monthly_duration_points(monthly_item, start_date, end_date)
     elif item_key == MENTOR_MONTHLY and mentee_rows is not None:
         periods, requested_points = _mentee_periods(mentee_rows)
         start_date = min(period.start_date for period in periods)
@@ -482,7 +482,7 @@ def _matches_original_submission(row, values):
 
 
 def _replays_application(row, item_key, requested_points, reason, start_date, end_date, **details):
-    if _monthly_project(item_key) is not None and requested_points not in (None, ''):
+    if _monthly_item(item_key) is not None and requested_points not in (None, ''):
         # A request made before monthly calculation may have a different original score.
         try:
             units, original_reason = _requested_values(requested_points, reason)

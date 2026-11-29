@@ -27,7 +27,7 @@ from credit_progress import member_progress, render_progress
 from credit_requests import (
     INTERVIEW_NAME_FIELD, MAX_BATCH_ITEMS, MAX_INTERVIEW_NAMES, MAX_MENTEES, MENTEE_FIELDS,
     MENTORED_PUBLICATION_FIELDS, CreditRequests, InterviewCreditError, MentoredPublicationError,
-    MentoringCreditError, ProjectDurationError, ProjectParticipationOverlap,
+    MentoringCreditError, MonthlyDurationError, ProjectParticipationOverlap,
 )
 from lab_accounts import Accounts, RESET_PASSWORD_MAX_LENGTH, RESET_PASSWORD_MIN_LENGTH, valid_new_password
 from lab_mail import MailConfigurationError, MailDeliveryError, load_mail_sender
@@ -45,7 +45,7 @@ CREDIT_REPEATED_FIELDS = (*MENTEE_FIELDS, INTERVIEW_NAME_FIELD)
 MAX_CREDIT_FORM_FIELDS = (4 * MAX_BATCH_ITEMS + 1 + len(MENTEE_FIELDS) * MAX_MENTEES
                           + MAX_INTERVIEW_NAMES + len(MENTORED_PUBLICATION_FIELDS))
 CREDIT_FORM_ERRORS = (
-    ProjectParticipationOverlap, ProjectDurationError, MentoringCreditError, InterviewCreditError, MentoredPublicationError,
+    ProjectParticipationOverlap, MonthlyDurationError, MentoringCreditError, InterviewCreditError, MentoredPublicationError,
 )
 CREDIT_FORM_NOTICE = '请填写申请理由和有效起止日期。需手填积分的事项请填写正数（最多四位小数）。'
 LOGGER = logging.getLogger(__name__)

@@ -5,8 +5,8 @@ from itertools import zip_longest
 from urllib.parse import urlencode
 
 from credit_items import (
-    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, CreditItem, MENTORED_PAPER, MENTOR_MONTHLY, PAPER_PUBLICATION, PROJECTS,
-    PROJECT_PARTICIPATION_DURATION, PROJECT_PARTICIPATION_LIMIT, RECRUITMENT_INTERVIEW,
+    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, CreditItem, MENTORED_PAPER, MENTOR_MONTHLY, MONTHLY_SCORE_NOTICE,
+    PAPER_PUBLICATION, PROJECTS, PROJECT_PARTICIPATION_LIMIT, RECRUITMENT_INTERVIEW,
 )
 from credit_requests import (
     COEFFICIENT_PATTERN, INTERVIEW_NAME_FIELD, MAX_INTERVIEW_NAMES, MAX_INTERVIEW_NAME_LENGTH,
@@ -207,7 +207,7 @@ def mentored_publication_fields(publication):
                                                            MENTORED_PUBLICATION_LENGTHS, publication))
 
 
-def project_score_fields(item):
+def monthly_score_fields(item):
     key = escape(item.key)
     required = ''
     notice = '所选日期不足 1 个完整月，申请积分为 0 分。'
@@ -259,7 +259,7 @@ def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=
         if item.key == RECRUITMENT_INTERVIEW:
             score_fields = interview_fields(interview_names)
         elif item.points_per_month is not None:
-            score_fields = project_score_fields(item)
+            score_fields = monthly_score_fields(item)
         elif item.key == MENTORED_PAPER:
             score_fields = mentored_publication_fields(mentored_publication) + score_fields
             reason_label = '申请理由及实际指导内容'
@@ -410,7 +410,7 @@ def member_content(records, token, draft):
         <a href="#credit-basket" data-credit-basket-link{' hidden' if not selected else ''}>已选 <span data-credit-count>{len(selected)}</span> 项</a>
       </div>
       <p class="document-summary">按<a href="/#service-standards" target="_blank" rel="noopener">公共服务计分标准</a>逐项填写服务日期和理由，按表单提示填报积分。</p>
-      <p class="document-summary">{PROJECT_PARTICIPATION_DURATION}{PROJECT_PARTICIPATION_LIMIT}</p>
+      <p class="document-summary">{MONTHLY_SCORE_NOTICE}{PROJECT_PARTICIPATION_LIMIT}</p>
       <noscript><p class="document-summary">启用 JavaScript 后可从列表添加或移除事项。</p></noscript>
       <p class="credit-picker-feedback" role="status" data-credit-feedback></p>
       <div class="credit-workspace">
