@@ -104,18 +104,26 @@ def credit_item_fields(item, points='', reason='', *, start='', end=''):
     rule_id = f'credit-rule-{key}'
     guidance = f'<p id="{rule_id}" class="credit-item-rule">{escape(item.rule)}</p>' if item.rule else ''
     described_by = f'aria-describedby="{rule_id}" ' if item.rule else ''
+    date_notice = date_description = ''
+    if item.date_notice:
+        date_notice_id = f'credit-date-notice-{key}'
+        date_notice = f'<p id="{date_notice_id}" class="credit-notice">{escape(item.date_notice)}</p>'
+        date_description = f'aria-describedby="{date_notice_id}" '
     return f'''<fieldset class="credit-basket-entry" data-credit-entry="{key}">
           <legend>{label}</legend>
           {guidance}
           <div class="credit-entry-fields">
+            {date_notice}
             <div class="credit-entry-dates">
               <div>
                 <label for="start-{key}">开始日期</label>
-                <input id="start-{key}" name="start.{key}" type="date" value="{escape(start)}" data-credit-start required>
+                <input id="start-{key}" name="start.{key}" type="date" value="{escape(start)}"
+                       {date_description}data-credit-start required>
               </div>
               <div>
                 <label for="end-{key}">结束日期</label>
-                <input id="end-{key}" name="end.{key}" type="date" value="{escape(end)}" data-credit-end required>
+                <input id="end-{key}" name="end.{key}" type="date" value="{escape(end)}"
+                       {date_description}data-credit-end required>
               </div>
             </div>
             <label for="points-{key}">申请积分</label>
