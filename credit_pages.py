@@ -5,18 +5,27 @@ from itertools import zip_longest
 from urllib.parse import urlencode
 
 from credit_items import (
-    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, CreditItem, MENTORED_PAPER, MENTOR_MONTHLY, MONTHLY_SCORE_NOTICE,
-    PAPER_PUBLICATION, PROJECTS, PROJECT_PARTICIPATION_LIMIT, RECRUITMENT_INTERVIEW,
+    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, CreditItem, MENTORED_FRONTIER_PAPER, MENTORED_PAPER,
+    MENTORED_PAPER_KEYS, MENTOR_MONTHLY, MONTHLY_SCORE_NOTICE, PAPER_PUBLICATION, PROJECTS,
+    PROJECT_PARTICIPATION_LIMIT, RECRUITMENT_INTERVIEW,
 )
 from credit_requests import (
     COEFFICIENT_PATTERN, INTERVIEW_NAME_FIELD, MAX_INTERVIEW_NAMES, MAX_INTERVIEW_NAME_LENGTH,
-    MAX_MENTEES, MAX_MENTEE_NAME_LENGTH, MENTEE_FIELDS, MENTORED_PUBLICATION_FIELDS,
-    MENTORED_PUBLICATION_LENGTHS, sum_points,
+    MAX_MENTEES, MAX_MENTEE_NAME_LENGTH, MAX_MENTORED_DIRECTION_LENGTH, MAX_MENTORED_PUBLICATIONS,
+    MENTEE_FIELDS, MENTORED_DIRECTION_FIELD, MENTORED_PUBLICATION_FIELDS, MENTORED_PUBLICATION_LENGTHS, sum_points,
 )
 
 
 BEIJING = timezone(timedelta(hours=8))
 MENTORED_PUBLICATION_LABELS = ('被带教学生姓名', '论文标题', '会议或期刊')
+MENTORED_DIRECTION_LABEL = '对应前沿方向'
+
+
+def paper_input_columns(key):
+    columns = tuple(zip(MENTORED_PUBLICATION_FIELDS, MENTORED_PUBLICATION_LABELS, MENTORED_PUBLICATION_LENGTHS))
+    if key == MENTORED_FRONTIER_PAPER:
+        columns += ((MENTORED_DIRECTION_FIELD, MENTORED_DIRECTION_LABEL, MAX_MENTORED_DIRECTION_LENGTH),)
+    return tuple((f'{name}.{key}', label, limit) for name, label, limit in columns)
 
 
 def number(value):
@@ -114,11 +123,15 @@ def request_item_details(record):
     elif record.interview_names:
         label = '面试学生名单'
         details = map(escape, record.interview_names)
-    elif record.mentored_publication:
-        publication = record.mentored_publication
-        values = (publication.student_name, publication.title, publication.venue)
-        return ''.join(f'<dt>{field}</dt><dd class="credit-reason">{escape(value)}</dd>'
-                       for field, value in zip(MENTORED_PUBLICATION_LABELS, values))
+    elif record.mentored_publications:
+        publications = []
+        for paper in record.mentored_publications:
+            fields = tuple(zip(MENTORED_PUBLICATION_LABELS, (paper.student_name, paper.title, paper.venue)))
+            if paper.direction:
+                fields += ((MENTORED_DIRECTION_LABEL, paper.direction),)
+            summary = ''.join(f'<dt>{field}</dt><dd class="credit-reason">{escape(value)}</dd>' for field, value in fields)
+            publications.append(f'<li><dl class="credit-record">{summary}</dl></li>')
+        return f'<dt>带教论文</dt><dd><ol>{"".join(publications)}</ol></dd>'
     else:
         return ''
     rows = ''.join(f'<li>{detail}</li>' for detail in details)
@@ -200,11 +213,29 @@ def interview_fields(names):
           </div>'''
 
 
-def mentored_publication_fields(publication):
-    return ''.join(f'''<label for="{field}">{label}</label>
-            <input id="{field}" type="text" name="{field}" maxlength="{maximum}" value="{escape(value)}" required>'''
-                   for field, label, maximum, value in zip(MENTORED_PUBLICATION_FIELDS, MENTORED_PUBLICATION_LABELS,
-                                                           MENTORED_PUBLICATION_LENGTHS, publication))
+def paper_fields(columns, row):
+    inputs = []
+    for index, ((field, label, limit), value) in enumerate(zip(columns, row)):
+        focus = ' data-paper-name' if index == 0 else ''
+        inputs.append(f'''<label>{label}
+                <input name="{field}" type="text" maxlength="{limit}" value="{escape(value)}"{focus} required>
+              </label>''')
+    return f'''<fieldset class="credit-basket-entry credit-entry-fields" data-paper-row>
+              <legend>论文信息</legend>
+              {''.join(inputs)}
+              <button class="logout-button" type="button" data-paper-remove hidden>移除论文</button>
+            </fieldset>'''
+
+
+def mentored_publication_fields(key, publications):
+    columns = paper_input_columns(key)
+    template = paper_fields(columns, ('',) * len(columns))
+    rows = ''.join(paper_fields(columns, paper) for paper in publications) or template
+    return f'''<div class="credit-entry-fields" data-paper-form data-paper-limit="{MAX_MENTORED_PUBLICATIONS}">
+            <div class="credit-entries" data-paper-rows>{rows}</div>
+            <button class="logout-button" type="button" data-paper-add>添加论文</button>
+            <template data-paper-template>{template}</template>
+          </div>'''
 
 
 def monthly_score_fields(item):
@@ -221,8 +252,7 @@ def monthly_score_fields(item):
           </div>'''
 
 
-def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=(), interview_names=(),
-                       mentored_publication=('', '', '')):
+def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=(), interview_names=(), publications=()):
     key = escape(item.key)
     label = escape(item.label)
     reason_label = '具体事项和申请理由' if item.key == 'other' else '申请理由'
@@ -252,16 +282,17 @@ def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=
                        {date_limits}{date_description}data-credit-end required>
               </div>
             </div>'''
+        points_label = '申请积分合计' if item.key in MENTORED_PAPER_KEYS else '申请积分'
         score_fields = f'''
-            <label for="points-{key}">申请积分</label>
+            <label for="points-{key}">{points_label}</label>
             <input id="points-{key}" name="points.{key}" type="number" min="0.0001"
                    max="1000000" step="0.0001" value="{escape(points)}" {described_by}required>'''
         if item.key == RECRUITMENT_INTERVIEW:
             score_fields = interview_fields(interview_names)
         elif item.points_per_month is not None:
             score_fields = monthly_score_fields(item)
-        elif item.key == MENTORED_PAPER:
-            score_fields = mentored_publication_fields(mentored_publication) + score_fields
+        elif item.key in MENTORED_PAPER_KEYS:
+            score_fields = mentored_publication_fields(item.key, publications) + score_fields
             reason_label = '申请理由及实际指导内容'
         score_fields = date_fields + score_fields
     return f'''<fieldset class="credit-basket-entry" data-credit-entry="{key}">
@@ -311,10 +342,15 @@ def credit_draft(draft, item_keys=CREDIT_ITEMS_BY_KEY):
         items.setdefault(MENTOR_MONTHLY, {})['mentees'] = rows[:MAX_MENTEES]
     if INTERVIEW_NAME_FIELD in draft:
         items.setdefault(RECRUITMENT_INTERVIEW, {})['interview_names'] = draft[INTERVIEW_NAME_FIELD][:MAX_INTERVIEW_NAMES]
-    if any(field in draft for field in MENTORED_PUBLICATION_FIELDS):
-        items.setdefault(MENTORED_PAPER, {})['mentored_publication'] = tuple(
-            draft.get(field, '') for field in MENTORED_PUBLICATION_FIELDS
-        )
+    for key in MENTORED_PAPER_KEYS:
+        columns = tuple(name for name, _, _ in paper_input_columns(key))
+        if draft.keys() & columns:
+            rows = list(zip_longest(*(draft.get(name, ()) for name in columns), fillvalue=''))
+            items.setdefault(key, {})['publications'] = rows[:MAX_MENTORED_PUBLICATIONS]
+    if draft.keys() & MENTORED_PUBLICATION_FIELDS:
+        items.setdefault(MENTORED_PAPER, {}).setdefault('publications', (
+            tuple(draft.get(field, '') for field in MENTORED_PUBLICATION_FIELDS),
+        ))
     return items
 
 
@@ -331,9 +367,12 @@ def member_edit_content(record, draft=None):
             'mentees': tuple((period.name, period.start_date, period.end_date) for period in record.mentee_periods),
             'interview_names': record.interview_names,
         }
-        if record.mentored_publication is not None:
-            publication = record.mentored_publication
-            values['mentored_publication'] = (publication.student_name, publication.title, publication.venue)
+        if record.mentored_publications:
+            values['publications'] = [
+                (paper.student_name, paper.title, paper.venue, paper.direction or '')
+                if item.key == MENTORED_FRONTIER_PAPER else (paper.student_name, paper.title, paper.venue)
+                for paper in record.mentored_publications
+            ]
     else:
         values = credit_draft(draft, (item.key,)).get(item.key, {})
     return f'''<form class="credit-form credit-basket" action="/credits/edit" method="post" data-credit-editor>

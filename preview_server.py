@@ -19,13 +19,13 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 from build_lab_site import SOURCES, document_fragment
-from credit_items import CREDIT_ITEMS_BY_KEY, MENTORED_PAPER, MENTOR_MONTHLY, RECRUITMENT_INTERVIEW
+from credit_items import CREDIT_ITEMS_BY_KEY, MENTORED_PAPER, MENTORED_PAPER_KEYS, MENTOR_MONTHLY, RECRUITMENT_INTERVIEW
 from credit_pages import (
-    admin_content, admin_history, editable_credit_item, member_content, member_edit_content, member_history,
+    admin_content, admin_history, editable_credit_item, member_content, member_edit_content, member_history, paper_input_columns,
 )
 from credit_progress import member_progress, render_progress
 from credit_requests import (
-    INTERVIEW_NAME_FIELD, MAX_BATCH_ITEMS, MAX_INTERVIEW_NAMES, MAX_MENTEES, MENTEE_FIELDS,
+    INTERVIEW_NAME_FIELD, MAX_BATCH_ITEMS, MAX_INTERVIEW_NAMES, MAX_MENTEES, MAX_MENTORED_PUBLICATIONS, MENTEE_FIELDS,
     MENTORED_PUBLICATION_FIELDS, CreditRequests, InterviewCreditError, MentoredPublicationError,
     MentoringCreditError, MonthlyDurationError, ProjectParticipationOverlap,
 )
@@ -41,9 +41,12 @@ SESSION_SECONDS = 7 * 24 * 60 * 60
 LOGIN_PAGE = '/#login'
 MAX_FORM_BYTES = 16 * 1024
 MAX_CREDIT_FORM_BYTES = 512 * 1024
-CREDIT_REPEATED_FIELDS = (*MENTEE_FIELDS, INTERVIEW_NAME_FIELD)
+PAPER_FIELDS_BY_ITEM = {key: tuple(name for name, _, _ in paper_input_columns(key)) for key in MENTORED_PAPER_KEYS}
+PAPER_REPEATED_FIELDS = tuple(name for columns in PAPER_FIELDS_BY_ITEM.values() for name in columns)
+CREDIT_REPEATED_FIELDS = (*MENTEE_FIELDS, INTERVIEW_NAME_FIELD, *PAPER_REPEATED_FIELDS)
 MAX_CREDIT_FORM_FIELDS = (4 * MAX_BATCH_ITEMS + 1 + len(MENTEE_FIELDS) * MAX_MENTEES
-                          + MAX_INTERVIEW_NAMES + len(MENTORED_PUBLICATION_FIELDS))
+                          + MAX_INTERVIEW_NAMES + len(MENTORED_PUBLICATION_FIELDS)
+                          + len(PAPER_REPEATED_FIELDS) * MAX_MENTORED_PUBLICATIONS)
 CREDIT_FORM_ERRORS = (
     ProjectParticipationOverlap, MonthlyDurationError, MentoringCreditError, InterviewCreditError, MentoredPublicationError,
 )
@@ -81,11 +84,21 @@ def credit_form_entry(key, fields, *, editing=False):
         expected.remove(point)
         expected.add(INTERVIEW_NAME_FIELD)
         details['interview_names'] = names
-    elif key == MENTORED_PAPER and (editing or fields.keys() & MENTORED_PUBLICATION_FIELDS):
-        if any(field not in fields for field in MENTORED_PUBLICATION_FIELDS):
-            raise MentoredPublicationError('请填写被带教学生姓名、论文标题和会议或期刊。')
-        expected.update(MENTORED_PUBLICATION_FIELDS)
-        details['mentored_publication'] = tuple(fields[field] for field in MENTORED_PUBLICATION_FIELDS)
+    elif key in PAPER_FIELDS_BY_ITEM:
+        names = PAPER_FIELDS_BY_ITEM[key]
+        if fields.keys() & names:
+            columns = [fields.get(name, ()) for name in names]
+            if not columns[0] or len({len(column) for column in columns}) != 1:
+                raise MentoredPublicationError('请逐篇填写所有必填的论文信息。')
+            expected.update(names)
+            details['mentored_publications'] = {key: list(zip(*columns))}
+        elif key == MENTORED_PAPER and fields.keys() & MENTORED_PUBLICATION_FIELDS:
+            if any(field not in fields for field in MENTORED_PUBLICATION_FIELDS):
+                raise MentoredPublicationError('请填写被带教学生姓名、论文标题和会议或期刊。')
+            expected.update(MENTORED_PUBLICATION_FIELDS)
+            details['mentored_publication'] = tuple(fields[field] for field in MENTORED_PUBLICATION_FIELDS)
+        elif editing:
+            raise MentoredPublicationError('请填写至少一篇带教论文的信息。')
     values = (fields.get(point, ''), fields.get(reason, ''), fields.get(start), fields.get(end))
     return expected, values, details
 
@@ -741,6 +754,8 @@ class LabSite:
                     entry_fields, values, entry_details = credit_form_entry(key, fields)
                     expected.update(entry_fields)
                     previous.update((f'points.{key}', f'reason.{key}'))
+                    if 'mentored_publications' in entry_details:
+                        details.setdefault('mentored_publications', {}).update(entry_details.pop('mentored_publications'))
                     details.update(entry_details)
                     item = CREDIT_ITEMS_BY_KEY[key]
                     entries.append((key, f'{item.group} · {item.label}', *values))
