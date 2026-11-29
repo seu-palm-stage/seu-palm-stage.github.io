@@ -5,13 +5,18 @@ from itertools import zip_longest
 from urllib.parse import urlencode
 
 from credit_items import (
-    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY, PAPER_PUBLICATION, PROJECTS,
-    PROJECT_PARTICIPATION_DURATION, PROJECT_PARTICIPATION_LIMIT,
+    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, MENTORED_PAPER, MENTOR_MONTHLY, PAPER_PUBLICATION, PROJECTS,
+    PROJECT_PARTICIPATION_DURATION, PROJECT_PARTICIPATION_LIMIT, RECRUITMENT_INTERVIEW,
 )
-from credit_requests import COEFFICIENT_PATTERN, MAX_MENTEES, MAX_MENTEE_NAME_LENGTH, MENTEE_FIELDS, sum_points
+from credit_requests import (
+    COEFFICIENT_PATTERN, INTERVIEW_NAME_FIELD, MAX_INTERVIEW_NAMES, MAX_INTERVIEW_NAME_LENGTH,
+    MAX_MENTEES, MAX_MENTEE_NAME_LENGTH, MENTEE_FIELDS, MENTORED_PUBLICATION_FIELDS,
+    MENTORED_PUBLICATION_LENGTHS, sum_points,
+)
 
 
 BEIJING = timezone(timedelta(hours=8))
+MENTORED_PUBLICATION_LABELS = ('被带教学生姓名', '论文标题', '会议或期刊')
 
 
 def number(value):
@@ -79,15 +84,23 @@ def request_item_label(record):
     return label
 
 
-def mentee_details(record):
-    if not record.mentee_periods:
+def request_item_details(record):
+    if record.mentee_periods:
+        label = '带教明细'
+        details = (f'{escape(period.name)} · {service_date_range(period.start_date, period.end_date)}'
+                   f' · {period.months} 个月 · {number(period.points)} 分' for period in record.mentee_periods)
+    elif record.interview_names:
+        label = '面试学生名单'
+        details = map(escape, record.interview_names)
+    elif record.mentored_publication:
+        publication = record.mentored_publication
+        values = (publication.student_name, publication.title, publication.venue)
+        return ''.join(f'<dt>{field}</dt><dd class="credit-reason">{escape(value)}</dd>'
+                       for field, value in zip(MENTORED_PUBLICATION_LABELS, values))
+    else:
         return ''
-    rows = ''.join(
-        f'<li>{escape(period.name)} · {service_date_range(period.start_date, period.end_date)}'
-        f' · {period.months} 个月 · {number(period.points)} 分</li>'
-        for period in record.mentee_periods
-    )
-    return f'<dt>带教明细</dt><dd><ul class="credit-reason">{rows}</ul></dd>'
+    rows = ''.join(f'<li>{detail}</li>' for detail in details)
+    return f'<dt>{label}</dt><dd><ul class="credit-reason">{rows}</ul></dd>'
 
 
 def request_card(record, *, show_member=False, review_form=''):
@@ -101,7 +114,7 @@ def request_card(record, *, show_member=False, review_form=''):
         <dt>积分事项</dt><dd>{escape(request_item_label(record))}</dd>
         <dt>服务日期</dt><dd>{service_date_range(record.start_date, record.end_date)}</dd>
         <dt>申请积分</dt><dd>{number(record.requested_points)} 分</dd>
-        {mentee_details(record)}
+        {request_item_details(record)}
         <dt>申请理由</dt><dd class="credit-reason">{escape(record.reason)}</dd>
         {review_details(record, approved_points)}
       </dl>
@@ -145,7 +158,35 @@ def mentoring_fields(mentees):
           </div>'''
 
 
-def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=()):
+def interview_name_field(name=''):
+    return f'''<div class="credit-basket-entry credit-entry-fields" data-interview-row>
+              <label>面试学生姓名
+                <input type="text" name="{INTERVIEW_NAME_FIELD}" maxlength="{MAX_INTERVIEW_NAME_LENGTH}"
+                       value="{escape(name)}" data-interview-name required>
+              </label>
+              <button class="logout-button" type="button" data-interview-remove hidden>移除面试学生</button>
+            </div>'''
+
+
+def interview_fields(names):
+    rows = ''.join(interview_name_field(name) for name in names) or interview_name_field()
+    return f'''<div class="credit-entry-fields" data-interview-form data-interview-limit="{MAX_INTERVIEW_NAMES}">
+            <div class="credit-entries" data-interview-rows>{rows}</div>
+            <button class="logout-button" type="button" data-interview-add>添加面试学生</button>
+            <div><strong>申请积分合计</strong> <output data-interview-total>—</output></div>
+            <template data-interview-template>{interview_name_field()}</template>
+          </div>'''
+
+
+def mentored_publication_fields(publication):
+    return ''.join(f'''<label for="{field}">{label}</label>
+            <input id="{field}" type="text" name="{field}" maxlength="{maximum}" value="{escape(value)}" required>'''
+                   for field, label, maximum, value in zip(MENTORED_PUBLICATION_FIELDS, MENTORED_PUBLICATION_LABELS,
+                                                           MENTORED_PUBLICATION_LENGTHS, publication))
+
+
+def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=(), interview_names=(),
+                       mentored_publication=('', '', '')):
     key = escape(item.key)
     label = escape(item.label)
     reason_label = '具体事项和申请理由' if item.key == 'other' else '申请理由'
@@ -161,7 +202,7 @@ def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=
         score_fields = mentoring_fields(mentees)
         reason_label = '申请理由及指导内容'
     else:
-        score_fields = f'''{date_notice}
+        date_fields = f'''{date_notice}
             <div class="credit-entry-dates">
               <div>
                 <label for="start-{key}">开始日期</label>
@@ -173,10 +214,17 @@ def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=
                 <input id="end-{key}" name="end.{key}" type="date" value="{escape(end)}"
                        {date_description}data-credit-end required>
               </div>
-            </div>
+            </div>'''
+        score_fields = f'''
             <label for="points-{key}">申请积分</label>
             <input id="points-{key}" name="points.{key}" type="number" min="0.0001"
                    max="1000000" step="0.0001" value="{escape(points)}" {described_by}required>'''
+        if item.key == RECRUITMENT_INTERVIEW:
+            score_fields = interview_fields(interview_names)
+        elif item.key == MENTORED_PAPER:
+            score_fields = mentored_publication_fields(mentored_publication) + score_fields
+            reason_label = '申请理由及实际指导内容'
+        score_fields = date_fields + score_fields
     return f'''<fieldset class="credit-basket-entry" data-credit-entry="{key}">
           <legend>{label}</legend>
           {guidance}
@@ -222,6 +270,12 @@ def credit_draft(draft):
     if any(field in draft for field in MENTEE_FIELDS):
         rows = list(zip_longest(*(draft.get(field, ()) for field in MENTEE_FIELDS), fillvalue=''))
         items.setdefault(MENTOR_MONTHLY, {})['mentees'] = rows[:MAX_MENTEES]
+    if INTERVIEW_NAME_FIELD in draft:
+        items.setdefault(RECRUITMENT_INTERVIEW, {})['interview_names'] = draft[INTERVIEW_NAME_FIELD][:MAX_INTERVIEW_NAMES]
+    if any(field in draft for field in MENTORED_PUBLICATION_FIELDS):
+        items.setdefault(MENTORED_PAPER, {})['mentored_publication'] = tuple(
+            draft.get(field, '') for field in MENTORED_PUBLICATION_FIELDS
+        )
     return items
 
 
@@ -238,7 +292,7 @@ def history_row(record, approved_points, member):
       <td><details>
         <summary>查看详情</summary>
         <dl class="credit-record">
-          {mentee_details(record)}
+          {request_item_details(record)}
           <dt>申请理由</dt><dd class="credit-reason">{escape(record.reason)}</dd>
           {review_details(record)}
         </dl>

@@ -9,7 +9,7 @@ import json
 import re
 import sqlite3
 
-from credit_items import CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY, RECRUITMENT_INTERVIEW
+from credit_items import CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY, MENTORED_PAPER, RECRUITMENT_INTERVIEW
 
 
 MAX_BATCH_ITEMS = len(CREDIT_ITEMS_BY_KEY)
@@ -19,8 +19,11 @@ MENTEE_FIELDS = ('mentee_name', 'mentee_start', 'mentee_end')
 MAX_INTERVIEW_NAMES = 50
 MAX_INTERVIEW_NAME_LENGTH = 60
 INTERVIEW_NAME_FIELD = 'interview_name'
+MENTORED_PUBLICATION_FIELDS = ('mentored_student', 'mentored_title', 'mentored_venue')
+MENTORED_PUBLICATION_LENGTHS = (120, 300, 200)
 _MENTEE_REQUIRED = '请为带教事项填写至少一位被带教同学及其带教日期。'
 _INTERVIEW_REQUIRED = '请至少填写一位被面试同学的姓名。'
+_MENTORED_PUBLICATION_REQUIRED = '请填写所带学生姓名、论文题目和发表期刊或会议。'
 _MAX_COEFFICIENT_CHARS = 16 * 1024
 COEFFICIENT_PATTERN = r'[+]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)'
 _COEFFICIENT_INPUT = re.compile(COEFFICIENT_PATTERN)
@@ -32,14 +35,15 @@ _POINTS_PLACES = 4
 _HALF_POINT_UNITS = 5 * 10 ** (_POINTS_PLACES - 1)
 _MAX_POINTS = Decimal('1000000')
 _MAX_REQUEST_ID = 2**63 - 1
+_DETAIL_COLUMNS = ('mentee_periods', 'interview_names', 'mentored_publication')
 _REQUEST_COLUMNS = (
     'id, member_name, requested_units, reason, submitted_at, '
     'coefficient_text, review_reason, reviewed_by, reviewed_at, item_key, item_label, '
-    'start_date, end_date, mentee_periods, interview_names'
+    'start_date, end_date, ' + ', '.join(_DETAIL_COLUMNS)
 )
 _OPTIONAL_COLUMNS = (
     'item_key', 'item_label', 'batch_token', 'start_date', 'end_date',
-    'deleted_at', 'deleted_by', 'mentee_periods', 'interview_names',
+    'deleted_at', 'deleted_by', *_DETAIL_COLUMNS,
 )
 _TABLE_SCHEMA = '''
     CREATE TABLE {table_name} (
@@ -62,6 +66,7 @@ _TABLE_SCHEMA = '''
         end_date TEXT,
         mentee_periods TEXT,
         interview_names TEXT,
+        mentored_publication TEXT,
         deleted_at TEXT,
         deleted_by TEXT CHECK ((deleted_at IS NULL) = (deleted_by IS NULL)),
         UNIQUE (member_name, request_token),
@@ -86,6 +91,13 @@ class MenteePeriod:
 
 
 @dataclass(frozen=True)
+class MentoredPublication:
+    student_name: str
+    title: str
+    venue: str
+
+
+@dataclass(frozen=True)
 class CreditRequest:
     id: int
     member_name: str
@@ -102,6 +114,7 @@ class CreditRequest:
     end_date: str | None = None
     mentee_periods: tuple[MenteePeriod, ...] = ()
     interview_names: tuple[str, ...] = ()
+    mentored_publication: MentoredPublication | None = None
 
     @property
     def approved_points(self) -> Decimal | None:
@@ -120,6 +133,23 @@ class MentoringCreditError(ValueError):
 
 class InterviewCreditError(ValueError):
     """An interview application needs correction before it can be submitted."""
+
+
+class MentoredPublicationError(ValueError):
+    """A mentored publication application needs its publication details."""
+
+
+_REQUIRED_ITEM_DETAILS = {
+    MENTOR_MONTHLY: (MentoringCreditError, _MENTEE_REQUIRED),
+    RECRUITMENT_INTERVIEW: (InterviewCreditError, _INTERVIEW_REQUIRED),
+    MENTORED_PAPER: (MentoredPublicationError, _MENTORED_PUBLICATION_REQUIRED),
+}
+
+
+def _require_item_details(item_key, provided=False):
+    if not provided and item_key in _REQUIRED_ITEM_DETAILS:
+        error, message = _REQUIRED_ITEM_DETAILS[item_key]
+        raise error(message)
 
 
 def _check_project_overlap(db, member_name, item_key, start_date, end_date, *, include_pending=True):
@@ -331,6 +361,21 @@ def _interview_names(names):
     return normalized
 
 
+def _mentored_publication(values):
+    if not isinstance(values, (tuple, list)) or len(values) != len(MENTORED_PUBLICATION_FIELDS):
+        raise MentoredPublicationError(_MENTORED_PUBLICATION_REQUIRED)
+    labels = ('所带学生姓名', '论文题目', '发表期刊或会议')
+    normalized = []
+    for value, label, limit in zip(values, labels, MENTORED_PUBLICATION_LENGTHS):
+        if not isinstance(value, str) or not value.strip():
+            raise MentoredPublicationError(f'请填写{label}。')
+        try:
+            normalized.append(_required_text(value, label, limit))
+        except ValueError:
+            raise MentoredPublicationError(f'{label}须为 1 至 {limit} 个有效字符。') from None
+    return MentoredPublication(*normalized)
+
+
 def _utc_timestamp():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
@@ -339,6 +384,7 @@ def _credit_request(row):
     coefficient = row['coefficient_text']
     periods = row['mentee_periods']
     interview_names = row['interview_names']
+    publication = row['mentored_publication']
     return CreditRequest(
         id=row['id'],
         member_name=row['member_name'],
@@ -355,6 +401,7 @@ def _credit_request(row):
         end_date=row['end_date'],
         mentee_periods=tuple(MenteePeriod(**period) for period in json.loads(periods)) if periods is not None else (),
         interview_names=tuple(json.loads(interview_names)) if interview_names is not None else (),
+        mentored_publication=MentoredPublication(**json.loads(publication)) if publication is not None else None,
     )
 
 
@@ -388,7 +435,7 @@ class CreditRequests:
             elif 'coefficient_units' in columns:
                 _migrate_coefficients(db, columns)
             else:
-                for column in ('mentee_periods', 'interview_names'):
+                for column in _DETAIL_COLUMNS:
                     if column not in columns:
                         db.execute(f'ALTER TABLE credit_requests ADD COLUMN {column} TEXT')
                 if 'deleted_at' not in columns:
@@ -434,10 +481,7 @@ class CreditRequests:
                      'WHERE member_name = ? AND request_token = ?')
             row = db.execute(query, (member_name, request_token)).fetchone()
             if row is None:
-                if item_key == MENTOR_MONTHLY:
-                    raise MentoringCreditError(_MENTEE_REQUIRED)
-                if item_key == RECRUITMENT_INTERVIEW:
-                    raise InterviewCreditError(_INTERVIEW_REQUIRED)
+                _require_item_details(item_key)
                 if start_date is None:
                     raise ValueError('Both activity dates are required.')
                 _check_project_overlap(db, member_name, item_key, start_date, end_date)
@@ -457,7 +501,9 @@ class CreditRequests:
                 raise ValueError('This credit request was deleted.')
             return _credit_request(row)
 
-    def submit_batch(self, member_name, entries, request_token, *, mentee_rows=None, interview_names=None) -> list[CreditRequest]:
+    def submit_batch(
+        self, member_name, entries, request_token, *, mentee_rows=None, interview_names=None, mentored_publication=None,
+    ) -> list[CreditRequest]:
         member_name = _required_text(member_name, 'Member name', 40)
         _validate_request_token(request_token)
         try:
@@ -476,7 +522,7 @@ class CreditRequests:
                 raise ValueError('Each entry must identify a credit item.')
             if item_key in prepared:
                 raise ValueError('A credit item may only be submitted once per batch.')
-            mentee_snapshot = interview_snapshot = None
+            mentee_snapshot = interview_snapshot = publication_snapshot = None
             if item_key == MENTOR_MONTHLY and mentee_rows is not None:
                 periods, requested_points = _mentee_periods(mentee_rows)
                 start_date = min(period.start_date for period in periods)
@@ -488,14 +534,20 @@ class CreditRequests:
                 names = _interview_names(interview_names)
                 requested_points = _from_fixed_units(len(names) * _HALF_POINT_UNITS)
                 interview_snapshot = json.dumps(names, ensure_ascii=False, separators=(',', ':'))
+            if item_key == MENTORED_PAPER and mentored_publication is not None:
+                publication = _mentored_publication(mentored_publication)
+                publication_snapshot = json.dumps(asdict(publication), ensure_ascii=False, separators=(',', ':'))
             units, reason, item_label = _submission_values(requested_points, reason, item_key, item_label)
-            prepared[item_key] = (units, reason, item_label, start_date, end_date, mentee_snapshot, interview_snapshot)
+            snapshots = (mentee_snapshot, interview_snapshot, publication_snapshot)
+            prepared[item_key] = (units, reason, item_label, start_date, end_date, snapshots)
         if not prepared:
             raise ValueError('Select at least one credit item.')
         if mentee_rows is not None and MENTOR_MONTHLY not in prepared:
             raise MentoringCreditError('请添加带教事项后再填写被带教同学的信息。')
         if interview_names is not None and RECRUITMENT_INTERVIEW not in prepared:
             raise InterviewCreditError('请添加面试事项后再填写被面试同学的姓名。')
+        if mentored_publication is not None and MENTORED_PAPER not in prepared:
+            raise MentoredPublicationError('请添加带教发表论文事项后再填写论文信息。')
 
         query = f'''
             SELECT {_REQUEST_COLUMNS}, deleted_at FROM credit_requests
@@ -512,35 +564,33 @@ class CreditRequests:
             if rows:
                 previous = {
                     row['item_key']: (row['requested_units'], row['reason'], row['start_date'], row['end_date'],
-                                      row['mentee_periods'], row['interview_names'])
+                                      *(row[column] for column in _DETAIL_COLUMNS))
                     for row in rows
                 }
                 current = {
-                    key: (units, reason, start_date, end_date, mentee_snapshot, interview_snapshot)
-                    for key, (units, reason, _, start_date, end_date, mentee_snapshot, interview_snapshot) in prepared.items()
+                    key: (units, reason, start_date, end_date, *snapshots)
+                    for key, (units, reason, _, start_date, end_date, snapshots) in prepared.items()
                 }
                 if previous != current:
                     raise ValueError('Request token is already associated with a different submission.')
                 return [_credit_request(row) for row in rows if row['deleted_at'] is None]
 
-            if MENTOR_MONTHLY in prepared and mentee_rows is None:
-                raise MentoringCreditError(_MENTEE_REQUIRED)
-            if RECRUITMENT_INTERVIEW in prepared and interview_names is None:
-                raise InterviewCreditError(_INTERVIEW_REQUIRED)
-            if any(start_date is None for _, _, _, start_date, _, _, _ in prepared.values()):
-                raise ValueError('Both activity dates are required for each credit item.')
             submitted_at = _utc_timestamp()
-            for item_key, (units, reason, label, start_date, end_date, mentee_snapshot, interview_snapshot) in prepared.items():
+            for item_key, (units, reason, label, start_date, end_date, snapshots) in prepared.items():
+                _require_item_details(item_key, any(snapshots))
+                if start_date is None:
+                    raise ValueError('Both activity dates are required for each credit item.')
                 _check_project_overlap(db, member_name, item_key, start_date, end_date)
                 # A period keeps internal row tokens distinct from submitter-supplied tokens.
                 db.execute('''
                     INSERT INTO credit_requests (
                         member_name, requested_units, reason, request_token, submitted_at,
-                        item_key, item_label, batch_token, start_date, end_date, mentee_periods, interview_names
+                        item_key, item_label, batch_token, start_date, end_date,
+                        mentee_periods, interview_names, mentored_publication
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (member_name, units, reason, f'{request_token}.{item_key}', submitted_at,
-                      item_key, label, request_token, start_date, end_date, mentee_snapshot, interview_snapshot))
+                      item_key, label, request_token, start_date, end_date, *snapshots))
             rows = db.execute(query, (member_name, request_token))
             return [_credit_request(row) for row in rows]
 

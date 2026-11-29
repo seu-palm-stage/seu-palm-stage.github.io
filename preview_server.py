@@ -19,12 +19,13 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 from build_lab_site import SOURCES, document_fragment
-from credit_items import CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY
+from credit_items import CREDIT_ITEMS_BY_KEY, MENTORED_PAPER, MENTOR_MONTHLY, RECRUITMENT_INTERVIEW
 from credit_pages import admin_content, admin_history, member_content, member_history
 from credit_progress import member_progress, render_progress
 from credit_requests import (
-    MAX_BATCH_ITEMS, MAX_MENTEES, MENTEE_FIELDS, CreditRequests, MentoringCreditError,
-    ProjectParticipationOverlap,
+    INTERVIEW_NAME_FIELD, MAX_BATCH_ITEMS, MAX_INTERVIEW_NAMES, MAX_MENTEES, MENTEE_FIELDS,
+    MENTORED_PUBLICATION_FIELDS, CreditRequests, InterviewCreditError, MentoredPublicationError,
+    MentoringCreditError, ProjectParticipationOverlap,
 )
 from lab_accounts import Accounts, RESET_PASSWORD_MAX_LENGTH, RESET_PASSWORD_MIN_LENGTH, valid_new_password
 from lab_mail import MailConfigurationError, MailDeliveryError, load_mail_sender
@@ -38,6 +39,9 @@ SESSION_SECONDS = 7 * 24 * 60 * 60
 LOGIN_PAGE = '/#login'
 MAX_FORM_BYTES = 16 * 1024
 MAX_CREDIT_FORM_BYTES = 512 * 1024
+CREDIT_REPEATED_FIELDS = (*MENTEE_FIELDS, INTERVIEW_NAME_FIELD)
+MAX_CREDIT_FORM_FIELDS = (4 * MAX_BATCH_ITEMS + 1 + len(MENTEE_FIELDS) * MAX_MENTEES
+                          + MAX_INTERVIEW_NAMES + len(MENTORED_PUBLICATION_FIELDS))
 LOGGER = logging.getLogger(__name__)
 TEAM_NAME = 'Secure & Trustworthy Agents (STAGE)'
 TEAM_NAME_HTML = '<strong>S</strong>ecure &amp; <strong>T</strong>rustworthy <strong>Age</strong>nts (STAGE)'
@@ -462,8 +466,8 @@ class LabSite:
             if not session or session.role != 'student':
                 return self.answer(HTTPStatus.FORBIDDEN)
         max_bytes = MAX_CREDIT_FORM_BYTES if is_credit_submission else MAX_FORM_BYTES
-        repeated_fields = MENTEE_FIELDS if is_credit_submission else ()
-        max_fields = 4 * MAX_BATCH_ITEMS + 1 + len(MENTEE_FIELDS) * MAX_MENTEES if is_credit_submission else 4
+        repeated_fields = CREDIT_REPEATED_FIELDS if is_credit_submission else ()
+        max_fields = MAX_CREDIT_FORM_FIELDS if is_credit_submission else 4
         size = environ.get('CONTENT_LENGTH') or ''
         if not re.fullmatch(r'[0-9]{1,6}', size) or not 0 < int(size) <= max_bytes:
             return self.answer(HTTPStatus.BAD_REQUEST)
@@ -619,6 +623,8 @@ class LabSite:
                 previous = {'request_token'}
                 entries = []
                 mentee_rows = None
+                interview_names = None
+                mentored_publication = None
                 for key in keys:
                     points_field, reason_field = f'points.{key}', f'reason.{key}'
                     start_field, end_field = f'start.{key}', f'end.{key}'
@@ -628,17 +634,32 @@ class LabSite:
                             raise MentoringCreditError('请为每位带教对象填写姓名、开始日期和结束日期。')
                         mentee_rows = list(zip(*columns))
                         expected.update((reason_field, *MENTEE_FIELDS))
+                    elif key == RECRUITMENT_INTERVIEW and (INTERVIEW_NAME_FIELD in fields or points_field not in fields):
+                        interview_names = fields.get(INTERVIEW_NAME_FIELD, ())
+                        if not interview_names:
+                            raise InterviewCreditError('请填写至少一位面试学生的姓名。')
+                        expected.update((reason_field, start_field, end_field, INTERVIEW_NAME_FIELD))
                     else:
                         expected.update((points_field, reason_field, start_field, end_field))
                         previous.update((points_field, reason_field))
+                        if key == MENTORED_PAPER and fields.keys() & MENTORED_PUBLICATION_FIELDS:
+                            if any(field not in fields for field in MENTORED_PUBLICATION_FIELDS):
+                                raise MentoredPublicationError('请填写被带教学生姓名、论文标题和会议或期刊。')
+                            mentored_publication = tuple(fields[field] for field in MENTORED_PUBLICATION_FIELDS)
+                            expected.update(MENTORED_PUBLICATION_FIELDS)
                     item = CREDIT_ITEMS_BY_KEY[key]
                     entries.append((key, f'{item.group} · {item.label}',
                                     fields.get(points_field, ''), fields.get(reason_field, ''),
                                     fields.get(start_field), fields.get(end_field)))
-                if fields.keys() != expected and (mentee_rows is not None or fields.keys() != previous):
+                is_legacy_batch = (mentee_rows is None and interview_names is None and mentored_publication is None
+                                   and fields.keys() == previous)
+                if fields.keys() != expected and not is_legacy_batch:
                     raise ValueError('Incomplete or unexpected credit application fields.')
-                self.credit_requests.submit_batch(session.name, entries, fields['request_token'], mentee_rows=mentee_rows)
-        except (ProjectParticipationOverlap, MentoringCreditError) as error:
+                self.credit_requests.submit_batch(
+                    session.name, entries, fields['request_token'], mentee_rows=mentee_rows,
+                    interview_names=interview_names, mentored_publication=mentored_publication,
+                )
+        except (ProjectParticipationOverlap, MentoringCreditError, InterviewCreditError, MentoredPublicationError) as error:
             return self.show_member_credits(session, str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         except ValueError:
             notice = '请填写申请理由和有效起止日期。需手填积分的事项请填写正数（最多四位小数）。'
