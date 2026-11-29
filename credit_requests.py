@@ -10,7 +10,7 @@ import sqlite3
 from credit_items import CREDIT_ITEMS_BY_KEY
 
 
-MAX_BATCH_ITEMS = 42
+MAX_BATCH_ITEMS = len(CREDIT_ITEMS_BY_KEY)
 _MAX_COEFFICIENT_CHARS = 16 * 1024
 COEFFICIENT_PATTERN = r'[+]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)'
 _COEFFICIENT_INPUT = re.compile(COEFFICIENT_PATTERN)

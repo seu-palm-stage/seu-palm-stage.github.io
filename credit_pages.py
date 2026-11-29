@@ -3,7 +3,10 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from urllib.parse import urlencode
 
-from credit_items import CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, PAPER_PUBLICATION, PROJECTS, PROJECT_PARTICIPATION_LIMIT
+from credit_items import (
+    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, PAPER_PUBLICATION, PROJECTS,
+    PROJECT_PARTICIPATION_DURATION, PROJECT_PARTICIPATION_LIMIT,
+)
 from credit_requests import COEFFICIENT_PATTERN, sum_points
 
 
@@ -69,8 +72,9 @@ def request_delete(record, *, member=None):
 def request_item_label(record):
     label = record.item_label or '原申请未填写事项'
     item = CREDIT_ITEMS_BY_KEY.get(record.item_key)
-    if item and item.group == PAPER_PUBLICATION and label.startswith(f'{PROJECTS} · '):
-        return PAPER_PUBLICATION + label[len(PROJECTS):]
+    group, separator, detail = label.partition(' · ')
+    if item and separator and group in {PROJECTS, PAPER_PUBLICATION} and item.group in {PROJECTS, PAPER_PUBLICATION}:
+        return f'{item.group} · {detail}'
     return label
 
 
@@ -97,8 +101,12 @@ def credit_item_fields(item, points='', reason='', *, start='', end=''):
     key = escape(item.key)
     label = escape(item.label)
     reason_label = '具体事项和申请理由' if item.key == 'other' else '申请理由'
+    rule_id = f'credit-rule-{key}'
+    guidance = f'<p id="{rule_id}" class="credit-item-rule">{escape(item.rule)}</p>' if item.rule else ''
+    described_by = f'aria-describedby="{rule_id}" ' if item.rule else ''
     return f'''<fieldset class="credit-basket-entry" data-credit-entry="{key}">
           <legend>{label}</legend>
+          {guidance}
           <div class="credit-entry-fields">
             <div class="credit-entry-dates">
               <div>
@@ -112,7 +120,7 @@ def credit_item_fields(item, points='', reason='', *, start='', end=''):
             </div>
             <label for="points-{key}">申请积分</label>
             <input id="points-{key}" name="points.{key}" type="number" min="0.0001"
-                   max="1000000" step="0.0001" value="{escape(points)}" required>
+                   max="1000000" step="0.0001" value="{escape(points)}" {described_by}required>
             <label for="reason-{key}">{reason_label}</label>
             <textarea id="reason-{key}" name="reason.{key}" rows="3" maxlength="1000" required>{escape(reason)}</textarea>
             <button class="logout-button" type="button" data-credit-remove aria-label="移除 {label}" hidden>移除</button>
@@ -214,7 +222,7 @@ def member_content(records, token, draft):
         <a href="#credit-basket" data-credit-basket-link{' hidden' if not selected else ''}>已选 <span data-credit-count>{len(selected)}</span> 项</a>
       </div>
       <p class="document-summary">按<a href="/#service-standards" target="_blank" rel="noopener">公共服务计分标准</a>逐项填写服务日期、积分和理由。</p>
-      <p class="document-summary">{PROJECT_PARTICIPATION_LIMIT}</p>
+      <p class="document-summary">{PROJECT_PARTICIPATION_DURATION}{PROJECT_PARTICIPATION_LIMIT}</p>
       <noscript><p class="document-summary">启用 JavaScript 后可从列表添加或移除事项。</p></noscript>
       <p class="credit-picker-feedback" role="status" data-credit-feedback></p>
       <div class="credit-workspace">

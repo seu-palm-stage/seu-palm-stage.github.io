@@ -16,7 +16,8 @@ PAPER_PUBLICATION_ANCHOR = 'paper-publication-credits'
 CAMPUS_ONLINE = '校内或线上'
 OFFLINE = '线下'
 PROJECT_PARTICIPATION_LIMIT = '同一成员在服务日期重叠时，最多计一项线下项目参与积分和一项校内或线上项目参与积分。'
-PROJECT_PARTICIPATION_DURATION = '完整参与整月计 1 个有效参与月，不足整月按当月的实际参与时间计算。'
+PROJECT_PARTICIPATION_DURATION = ('完整参与整月计 1 个有效参与月，不足整月按实际参与时间计算。'
+                                  '集中投入远超正常月度工作量时，可按细则折算多个有效参与月。')
 RESOURCES = '公共资源维护'
 MENTORING = '新人培训'
 ACADEMIC = '学术活动'
@@ -77,13 +78,16 @@ CREDIT_ITEMS = (
                '按论文价值、影响力或投入评定，可与标准分叠加。参考分值为 Spotlight 5 分、Oral 10 分、'
                'SAC Highlight Award 或同等级 15 分、Best Paper 候选或 Best Student Paper 20 分、Best Paper 30 分。'
                '请填写所获荣誉或其他申请依据。'),
-    CreditItem('maintain-servers', RESOURCES, '组内服务器和账号管理', RESOURCE_RATE),
-    CreditItem('maintain-computing-center', RESOURCES, '学校计算中心相关事宜', RESOURCE_RATE),
-    CreditItem('maintain-equipment', RESOURCES, '共享设备、电脑、机械臂及公用耗材', RESOURCE_RATE),
+    CreditItem('maintain-servers', RESOURCES, '组内服务器和账号管理',
+               f'{RESOURCE_RATE}负责组内 A100 服务器的岗位需在校内。'),
+    CreditItem('maintain-computing-center', RESOURCES, '学校计算中心相关事宜',
+               f'{RESOURCE_RATE}该分工可在线上开展。'),
+    CreditItem('maintain-equipment', RESOURCES, '共享设备、电脑、机械臂及公用耗材',
+               f'{RESOURCE_RATE}管理组内电脑和机械臂的岗位需在校内。'),
     CreditItem('maintain-shared-materials', RESOURCES, '共享代码、数据、文档和操作手册', RESOURCE_RATE),
     CreditItem('mentor-monthly', MENTORING, '带教本科生或研零生',
-               '每带教 1 人计 0.5 分/月。导师指导者需至少发表 1 篇 CCF-A 类或同等认可度论文，带教期间原则上每周开会。'
-               '请填写实际带教人数、月份和指导内容。'),
+               '每带教 1 人计 0.5 分/月。担任 mentor 需至少发表 1 篇 CCF-A 类或同等认可度论文，'
+               '原则上每周与所带学生开会并及时回应问题。请填写实际带教人数、月份和指导内容。'),
     CreditItem('recruitment-interview', MENTORING, '面试有意向进组的学生', '0.5 分/人次，原则上每次至少半小时'),
     CreditItem('mentored-paper', MENTORING, '带教发表 CCF-A 类或相当认可度论文',
                '10 分/篇。请填写论文及实际指导内容，团队带教积分由 mentor 团队商议分配。'),
