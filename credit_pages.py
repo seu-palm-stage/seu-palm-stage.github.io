@@ -176,6 +176,7 @@ def mentee_fields(name='', start='', end=''):
                          min="0001-01-01" max="9999-12-31" data-credit-end required>
                 </label>
               </div>
+              <p class="credit-notice" data-mentee-overlap role="status" hidden>本次申请中同一学生的带教日期重叠，请调整日期或移除重复条目。</p>
               <output data-mentee-points>—</output>
               <button class="logout-button" type="button" data-mentee-remove hidden>移除带教对象</button>
             </fieldset>'''
@@ -185,6 +186,7 @@ def mentoring_fields(mentees):
     rows = ''.join(mentee_fields(*row) for row in mentees) or mentee_fields()
     return f'''<div class="credit-entry-fields" data-mentee-form data-mentee-limit="{MAX_MENTEES}">
             <p class="credit-item-rule">每人每满一个月计 0.5 分，不足一个月的部分不计分。起止当天均计入，例如 3 月 10 日至 4 月 9 日计 1 个月。</p>
+            <p class="credit-item-rule">同一申请人为同一学生申报的带教日期不得重叠。带教不同学生时，请分别填写各自的起止日期。</p>
             <div class="credit-entries" data-mentee-rows>{rows}</div>
             <button class="logout-button" type="button" data-mentee-add>添加带教对象</button>
             <div><strong>申请积分合计</strong> <output data-mentee-total>—</output></div>

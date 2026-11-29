@@ -78,13 +78,23 @@
     const total = form.querySelector('[data-mentee-total]');
     const zeroNotice = form.querySelector('[data-mentee-zero]');
 
+    function connectMentee(row, update) {
+      connectDates(row, update);
+      const name = row.querySelector('[data-mentee-name]');
+      name.addEventListener('input', update);
+      name.addEventListener('change', update);
+    }
+
     function updateScores(rows) {
+      const periodsByName = new Map();
+      const conflictingRows = new Set();
       let totalMonths = 0;
       let validRows = 0;
       for (const row of rows) {
         const start = row.querySelector('[data-credit-start]');
         const end = row.querySelector('[data-credit-end]');
         const output = row.querySelector('[data-mentee-points]');
+        row.querySelector('[data-mentee-overlap]').hidden = true;
         end.setCustomValidity('');
         if (!start.value || !end.value || !start.validity.valid || !end.validity.valid) {
           output.value = '—';
@@ -94,16 +104,35 @@
         output.value = `${months} 个月 · ${months / 2} 分`;
         totalMonths += months;
         validRows += 1;
+
+        const name = row.querySelector('[data-mentee-name]').value
+          .normalize('NFKC').replace(/[\p{White_Space}\u001c-\u001f]/gu, '').toLowerCase();
+        if (!name) continue;
+        const periods = periodsByName.get(name) || [];
+        for (const period of periods) {
+          if (start.value <= period.end && period.start <= end.value) {
+            conflictingRows.add(row);
+            conflictingRows.add(period.row);
+          }
+        }
+        periods.push({row, start: start.value, end: end.value});
+        periodsByName.set(name, periods);
+      }
+
+      for (const row of conflictingRows) {
+        const note = row.querySelector('[data-mentee-overlap]');
+        note.hidden = false;
+        row.querySelector('[data-credit-end]').setCustomValidity(note.textContent.trim());
       }
       total.value = validRows ? `${totalMonths / 2} 分` : '—';
-      const isZero = validRows > 0 && validRows === rows.length && totalMonths === 0;
+      const isZero = conflictingRows.size === 0 && validRows > 0 && validRows === rows.length && totalMonths === 0;
       zeroNotice.hidden = !isZero;
       if (isZero) {
         rows[0].querySelector('[data-credit-end]').setCustomValidity(zeroNotice.textContent.trim());
       }
     }
 
-    connectRows(form, 'mentee', connectDates, updateScores);
+    connectRows(form, 'mentee', connectMentee, updateScores);
   }
 
   function connectInterviews(form) {
