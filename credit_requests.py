@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 
-from credit_items import CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY, MENTORED_PAPER, RECRUITMENT_INTERVIEW
+from credit_items import CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY, MENTORED_FRONTIER_PAPER, MENTORED_PAPER, RECRUITMENT_INTERVIEW
 
 
 MAX_BATCH_ITEMS = len(CREDIT_ITEMS_BY_KEY)
@@ -22,9 +22,14 @@ MAX_INTERVIEW_NAME_LENGTH = 60
 INTERVIEW_NAME_FIELD = 'interview_name'
 MENTORED_PUBLICATION_FIELDS = ('mentored_student', 'mentored_title', 'mentored_venue')
 MENTORED_PUBLICATION_LENGTHS = (120, 300, 200)
+MAX_MENTORED_PUBLICATIONS = 20
+MENTORED_DIRECTION_FIELD = 'mentored_direction'
+MAX_MENTORED_DIRECTION_LENGTH = 200
 _MENTEE_REQUIRED = '请为带教事项填写至少一位被带教同学及其带教日期。'
 _INTERVIEW_REQUIRED = '请至少填写一位被面试同学的姓名。'
 _MENTORED_PUBLICATION_REQUIRED = '请填写所带学生姓名、论文题目和发表期刊或会议。'
+_MENTORED_FRONTIER_REQUIRED = '请填写所带学生姓名、论文题目、发表期刊或会议及对应的前沿方向。'
+_MENTORED_PAPER_ITEMS = {MENTORED_PAPER, MENTORED_FRONTIER_PAPER}
 _MAX_COEFFICIENT_CHARS = 16 * 1024
 COEFFICIENT_PATTERN = r'[+]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)'
 _COEFFICIENT_INPUT = re.compile(COEFFICIENT_PATTERN)
@@ -100,6 +105,7 @@ class MentoredPublication:
     student_name: str
     title: str
     venue: str
+    direction: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +128,13 @@ class CreditRequest:
     mentored_publication: MentoredPublication | None = None
     revision: int = 0
     withdrawn_at: str | None = None
+    mentored_publications: tuple[MentoredPublication, ...] = ()
+
+    def __post_init__(self):
+        if self.mentored_publications:
+            object.__setattr__(self, 'mentored_publication', self.mentored_publications[0])
+        elif self.mentored_publication is not None:
+            object.__setattr__(self, 'mentored_publications', (self.mentored_publication,))
 
     @property
     def pending(self) -> bool:
@@ -158,6 +171,7 @@ _REQUIRED_ITEM_DETAILS = {
     MENTOR_MONTHLY: (MentoringCreditError, _MENTEE_REQUIRED),
     RECRUITMENT_INTERVIEW: (InterviewCreditError, _INTERVIEW_REQUIRED),
     MENTORED_PAPER: (MentoredPublicationError, _MENTORED_PUBLICATION_REQUIRED),
+    MENTORED_FRONTIER_PAPER: (MentoredPublicationError, _MENTORED_FRONTIER_REQUIRED),
 }
 
 
@@ -415,8 +429,8 @@ def _interview_names(names):
     return normalized
 
 
-def _mentored_publication(values):
-    if not isinstance(values, (tuple, list)) or len(values) != len(MENTORED_PUBLICATION_FIELDS):
+def _mentored_publication(values, *, direction_required=False):
+    if not isinstance(values, (tuple, list)) or len(values) not in (3, 4):
         raise MentoredPublicationError(_MENTORED_PUBLICATION_REQUIRED)
     labels = ('所带学生姓名', '论文题目', '发表期刊或会议')
     normalized = []
@@ -427,12 +441,39 @@ def _mentored_publication(values):
             normalized.append(_required_text(value, label, limit))
         except ValueError:
             raise MentoredPublicationError(f'{label}须为 1 至 {limit} 个有效字符。') from None
-    return MentoredPublication(*normalized)
+    direction = values[3] if len(values) == 4 else None
+    if isinstance(direction, str):
+        direction = direction.strip() or None
+    if direction is None and direction_required:
+        raise MentoredPublicationError('请填写论文对应的前沿方向。')
+    if direction is not None:
+        try:
+            direction = _required_text(direction, '前沿方向', MAX_MENTORED_DIRECTION_LENGTH)
+        except ValueError:
+            raise MentoredPublicationError(f'前沿方向须为 1 至 {MAX_MENTORED_DIRECTION_LENGTH} 个有效字符。') from None
+    return MentoredPublication(*normalized, direction)
+
+
+def _mentored_publication_rows(rows, item_key):
+    if isinstance(rows, (str, bytes, Mapping, Set)):
+        raise MentoredPublicationError('请至少填写一篇带教论文的信息。')
+    try:
+        rows = iter(rows)
+    except TypeError:
+        raise MentoredPublicationError('请至少填写一篇带教论文的信息。') from None
+    publications = []
+    for row in rows:
+        if len(publications) == MAX_MENTORED_PUBLICATIONS:
+            raise MentoredPublicationError(f'每个带教论文事项最多填写 {MAX_MENTORED_PUBLICATIONS} 篇。')
+        publications.append(_mentored_publication(row, direction_required=item_key == MENTORED_FRONTIER_PAPER))
+    if not publications:
+        raise MentoredPublicationError('请至少填写一篇带教论文的信息。')
+    return publications
 
 
 def _application_values(
     item_key, requested_points, reason, start_date, end_date, *,
-    mentee_rows=None, interview_names=None, mentored_publication=None,
+    mentee_rows=None, interview_names=None, mentored_publication=None, mentored_publications=None,
 ):
     mentee_snapshot = interview_snapshot = publication_snapshot = None
     monthly_item = _monthly_item(item_key)
@@ -450,19 +491,35 @@ def _application_values(
         requested_points = _from_fixed_units(len(names) * _HALF_POINT_UNITS)
         interview_snapshot = json.dumps(names, ensure_ascii=False, separators=(',', ':'))
     if item_key == MENTORED_PAPER and mentored_publication is not None:
+        if not isinstance(mentored_publication, (tuple, list)) or len(mentored_publication) != len(MENTORED_PUBLICATION_FIELDS):
+            raise MentoredPublicationError(_MENTORED_PUBLICATION_REQUIRED)
         publication = _mentored_publication(mentored_publication)
-        publication_snapshot = json.dumps(asdict(publication), ensure_ascii=False, separators=(',', ':'))
+        # Preserve the original object format and key order for existing submission tokens.
+        legacy = {'student_name': publication.student_name, 'title': publication.title, 'venue': publication.venue}
+        publication_snapshot = json.dumps(legacy, ensure_ascii=False, separators=(',', ':'))
+    elif mentored_publications is not None and item_key in mentored_publications:
+        papers = _mentored_publication_rows(mentored_publications[item_key], item_key)
+        publication_snapshot = json.dumps([asdict(paper) for paper in papers], ensure_ascii=False, separators=(',', ':'))
     units, reason = _requested_values(requested_points, reason)
     return units, reason, start_date, end_date, (mentee_snapshot, interview_snapshot, publication_snapshot)
 
 
-def _check_detail_items(item_keys, *, mentee_rows=None, interview_names=None, mentored_publication=None):
+def _check_detail_items(
+    item_keys, *, mentee_rows=None, interview_names=None, mentored_publication=None, mentored_publications=None,
+):
     if mentee_rows is not None and MENTOR_MONTHLY not in item_keys:
         raise MentoringCreditError('请添加带教事项后再填写被带教同学的信息。')
     if interview_names is not None and RECRUITMENT_INTERVIEW not in item_keys:
         raise InterviewCreditError('请添加面试事项后再填写被面试同学的姓名。')
     if mentored_publication is not None and MENTORED_PAPER not in item_keys:
         raise MentoredPublicationError('请添加带教发表论文事项后再填写论文信息。')
+    if mentored_publications is not None:
+        if not isinstance(mentored_publications, Mapping) or any(
+            key not in _MENTORED_PAPER_ITEMS or key not in item_keys for key in mentored_publications
+        ):
+            raise MentoredPublicationError('请添加对应的带教发表论文事项后再填写论文信息。')
+        if mentored_publication is not None and MENTORED_PAPER in mentored_publications:
+            raise MentoredPublicationError('同一带教事项只能使用一种论文填写方式。')
 
 
 def _submission_values(row):
@@ -508,6 +565,9 @@ def _credit_request(row):
     periods = row['mentee_periods']
     interview_names = row['interview_names']
     publication = row['mentored_publication']
+    papers = json.loads(publication) if publication is not None else []
+    if isinstance(papers, dict):
+        papers = [papers]
     return CreditRequest(
         id=row['id'],
         member_name=row['member_name'],
@@ -524,7 +584,7 @@ def _credit_request(row):
         end_date=row['end_date'],
         mentee_periods=tuple(MenteePeriod(**period) for period in json.loads(periods)) if periods is not None else (),
         interview_names=tuple(json.loads(interview_names)) if interview_names is not None else (),
-        mentored_publication=MentoredPublication(**json.loads(publication)) if publication is not None else None,
+        mentored_publications=tuple(MentoredPublication(**paper) for paper in papers),
         revision=row['revision'],
         withdrawn_at=row['withdrawn_at'],
     )
@@ -634,6 +694,7 @@ class CreditRequests:
 
     def submit_batch(
         self, member_name, entries, request_token, *, mentee_rows=None, interview_names=None, mentored_publication=None,
+        mentored_publications=None,
     ) -> list[CreditRequest]:
         member_name = _required_text(member_name, 'Member name', 40)
         _validate_request_token(request_token)
@@ -643,7 +704,7 @@ class CreditRequests:
             raise ValueError('Credit entries must be iterable.') from error
 
         details = {'mentee_rows': mentee_rows, 'interview_names': interview_names,
-                   'mentored_publication': mentored_publication}
+                   'mentored_publication': mentored_publication, 'mentored_publications': mentored_publications}
         applications = {}
         for entry in entries:
             if len(applications) >= MAX_BATCH_ITEMS:
@@ -727,13 +788,13 @@ class CreditRequests:
 
     def edit_pending(
         self, member_name, request_id, revision, requested_points, reason, start_date=None, end_date=None, *,
-        mentee_rows=None, interview_names=None, mentored_publication=None,
+        mentee_rows=None, interview_names=None, mentored_publication=None, mentored_publications=None,
     ) -> CreditRequest | None:
         member_name = _required_text(member_name, 'Member name', 40)
         _validate_request_id(request_id)
         _validate_revision(revision)
         details = {'mentee_rows': mentee_rows, 'interview_names': interview_names,
-                   'mentored_publication': mentored_publication}
+                   'mentored_publication': mentored_publication, 'mentored_publications': mentored_publications}
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute(f'''
