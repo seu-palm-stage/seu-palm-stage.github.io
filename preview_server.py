@@ -478,7 +478,11 @@ class LabSite:
             if path == '/credit-items.js':
                 return self.answer(HTTPStatus.OK, (ROOT / 'credit-items.js').read_bytes(), 'text/javascript')
             if path == '/credits/history':
-                notices = {'saved=1': '申请修改已保存，等待管理员审核。', 'withdrawn=1': '申请已撤回。'}
+                notices = {
+                    'saved=1': '申请修改已保存，等待管理员审核。',
+                    'withdrawn=1': '申请已撤回。',
+                    'deleted=1': '已撤回的申请记录已删除。',
+                }
                 return self.show_member_history(session, notices.get(environ.get('QUERY_STRING'), ''))
             if path == '/credits/edit':
                 return self.get_member_credit_edit(session, environ.get('QUERY_STRING', ''))
@@ -502,11 +506,11 @@ class LabSite:
             with self.state_lock:
                 self.session_store.delete(self.token(environ))
             return self.answer(HTTPStatus.SEE_OTHER, redirect=LOGIN_PAGE, cookie='')
-        if path not in {'/login', '/admin/students', '/credits', '/credits/edit', '/credits/withdraw',
+        if path not in {'/login', '/admin/students', '/credits', '/credits/edit', '/credits/withdraw', '/credits/delete',
                         '/admin/credits/review', '/admin/credits/delete',
                         '/forgot-password', '/reset-password'}:
             return self.answer(HTTPStatus.NOT_FOUND)
-        if path in {'/credits', '/credits/edit', '/credits/withdraw'}:
+        if path in {'/credits', '/credits/edit', '/credits/withdraw', '/credits/delete'}:
             session = self.current_session(environ)
             if not session or session.role != 'student':
                 return self.answer(HTTPStatus.FORBIDDEN)
@@ -534,8 +538,8 @@ class LabSite:
             return self.submit_credits(session, fields)
         if path == '/credits/edit':
             return self.edit_member_credit(session, fields)
-        if path == '/credits/withdraw':
-            return self.withdraw_member_credit(session, fields)
+        if path in {'/credits/withdraw', '/credits/delete'}:
+            return self.manage_member_credit(session, fields, delete=path == '/credits/delete')
         if path == '/admin/credits/review':
             return self.review_credits(environ, fields)
         if path == '/admin/credits/delete':
@@ -668,13 +672,17 @@ class LabSite:
             return self.show_member_history(session, conflict, HTTPStatus.CONFLICT)
         return self.answer(HTTPStatus.SEE_OTHER, redirect='/credits/history?saved=1')
 
-    def withdraw_member_credit(self, session, fields):
+    def manage_member_credit(self, session, fields, *, delete):
         request_id = credit_record_number(fields.get('request_id', ''))
         if fields.keys() != {'request_id'} or not request_id:
             return self.answer(HTTPStatus.BAD_REQUEST)
         record = self.credit_requests.for_member_request(session.name, request_id)
         if record is None:
             return self.answer(HTTPStatus.NOT_FOUND)
+        if delete:
+            if not self.credit_requests.delete(request_id, session.name, own_withdrawn=True):
+                return self.show_member_history(session, '只有已撤回的申请记录可以删除。', HTTPStatus.CONFLICT)
+            return self.answer(HTTPStatus.SEE_OTHER, redirect='/credits/history?deleted=1')
         if not self.credit_requests.withdraw_pending(session.name, request_id):
             return self.show_member_history(session, '只有待审核申请可以撤回。', HTTPStatus.CONFLICT)
         return self.answer(HTTPStatus.SEE_OTHER, redirect='/credits/history?withdrawn=1')

@@ -822,7 +822,7 @@ class CreditRequests:
             ).fetchone()
             return _credit_request(row)
 
-    def delete(self, request_id, reviewer_name) -> bool:
+    def delete(self, request_id, reviewer_name, *, own_withdrawn=False) -> bool:
         _validate_request_id(request_id)
         reviewer_name = _required_text(reviewer_name, 'Reviewer name', 40)
 
@@ -831,7 +831,8 @@ class CreditRequests:
                 UPDATE credit_requests
                 SET deleted_at = ?, deleted_by = ?
                 WHERE id = ? AND deleted_at IS NULL
-            ''', (_utc_timestamp(), reviewer_name, request_id))
+                      AND (NOT ? OR (member_name = ? AND withdrawn_at IS NOT NULL AND coefficient_text IS NULL))
+            ''', (_utc_timestamp(), reviewer_name, request_id, own_withdrawn, reviewer_name))
             return update.rowcount == 1
 
     def approved_totals(self) -> dict[str, Decimal]:

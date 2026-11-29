@@ -62,20 +62,26 @@ def review_details(record, approved_points=None):
           <dt>审核时间</dt><dd>{time_tag(record.reviewed_at)}</dd>'''
 
 
-def request_delete(record, *, member=None):
+def request_delete(record, *, member=None, own_withdrawn=False):
     context = f'<input type="hidden" name="member" value="{escape(member)}">' if member is not None else ''
+    if own_withdrawn:
+        action, label, confirmation = '/credits/delete', '删除记录', '确认删除这条已撤回的申请记录？'
+    else:
+        action, label, confirmation = '/admin/credits/delete', '删除申请', '确认删除这条申请并更新累计积分？'
     return f'''<details class="credit-delete">
-      <summary>删除申请</summary>
-      <form action="/admin/credits/delete" method="post">
+      <summary>{label}</summary>
+      <form action="{action}" method="post">
         <input type="hidden" name="request_id" value="{escape(str(record.id))}">
         {context}
-        <p>确认删除这条申请并更新累计积分？</p>
+        <p>{confirmation}</p>
         <button class="logout-button credit-delete-confirm" type="submit">确认删除</button>
       </form>
     </details>'''
 
 
 def member_request_actions(record):
+    if record.withdrawn_at:
+        return request_delete(record, own_withdrawn=True)
     if not record.pending:
         return ''
     return f'''<div class="credit-delete">
