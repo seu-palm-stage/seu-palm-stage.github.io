@@ -9,6 +9,7 @@ from credit_items import (
     MENTORED_PAPER_KEYS, MENTOR_MONTHLY, MONTHLY_SCORE_NOTICE, PAPER_PUBLICATION, PROJECTS,
     PROJECT_PARTICIPATION_LIMIT, RECRUITMENT_INTERVIEW,
 )
+from credit_progress import number_text as number
 from credit_requests import (
     COEFFICIENT_PATTERN, INTERVIEW_NAME_FIELD, MAX_INTERVIEW_NAMES, MAX_INTERVIEW_NAME_LENGTH,
     MAX_MENTEES, MAX_MENTEE_NAME_LENGTH, MAX_MENTORED_DIRECTION_LENGTH, MAX_MENTORED_PUBLICATIONS,
@@ -28,11 +29,9 @@ def paper_input_columns(key):
     return tuple((f'{name}.{key}', label, limit) for name, label, limit in columns)
 
 
-def number(value):
-    if value == 0:
-        return '0'
-    text = format(value, 'f')
-    return text.rstrip('0').rstrip('.') if '.' in text else text
+def review_coefficient_text(record):
+    source = record.coefficient_text
+    return source if source is not None and '/' in source else number(record.coefficient)
 
 
 def time_tag(value):
@@ -64,7 +63,7 @@ def review_details(record, approved_points=None):
     reason = record.review_reason or ''
     reason_row = f'<dt>审核理由</dt><dd class="credit-reason">{escape(reason)}</dd>' if reason.strip() else ''
     return f'''
-          <dt>审核系数</dt><dd class="credit-reason">{number(record.coefficient)}</dd>
+          <dt>审核系数</dt><dd class="credit-reason">{escape(review_coefficient_text(record))}</dd>
           {score}
           {reason_row}
           <dt>审核人</dt><dd>{escape(record.reviewed_by)}</dd>
@@ -492,7 +491,7 @@ def review_form(record, draft, *, amend=False):
     request_id = str(record.id)
     action = '/admin/credits/edit' if amend else '/admin/credits/review'
     button = '保存审核结果' if amend else '确认审核'
-    default_coefficient = number(record.coefficient) if amend else ''
+    default_coefficient = review_coefficient_text(record) if amend else ''
     inputs = draft if draft.get('request_id') == request_id else {}
     coefficient = escape(inputs.get('coefficient', default_coefficient))
     reason = escape(inputs.get('reason', record.review_reason or ''))
@@ -500,8 +499,8 @@ def review_form(record, draft, *, amend=False):
           <input type="hidden" name="request_id" value="{request_id}">
           <input type="hidden" name="revision" value="{record.revision}">
           <label for="coefficient-{request_id}">审核系数</label>
-          <input id="coefficient-{request_id}" name="coefficient" type="text" inputmode="decimal" autocomplete="off"
-                 pattern="{COEFFICIENT_PATTERN}" title="请输入 0 或正数"
+          <input id="coefficient-{request_id}" name="coefficient" type="text" autocomplete="off"
+                 pattern="{COEFFICIENT_PATTERN}" title="请输入 0、正数或分数（如 6/9），分母须大于 0"
                  spellcheck="false" aria-describedby="credit-review-guidance" value="{coefficient}" required>
           <label for="review-reason-{request_id}">审核理由（选填）</label>
           <textarea id="review-reason-{request_id}" name="reason" rows="3" maxlength="1000">{reason}</textarea>
@@ -513,7 +512,7 @@ def admin_review_edit_content(record, draft):
     query = escape(urlencode({'member': record.member_name}))
     return f'''<p><a href="/admin/credits/history?{query}">返回学生积分记录</a></p>
       <h2>{escape(record.member_name)}</h2>
-      <p id="credit-review-guidance" class="document-summary">保存后，实得积分按申请积分乘以新的审核系数重新计算，并同步到成员端。</p>
+      <p id="credit-review-guidance" class="document-summary">审核系数可填 0、正数或分数，例如 0.5 或 6/9。保存后，实得积分会重新计算并同步到成员端。</p>
       {request_card(record, review_form=review_form(record, draft, amend=True))}'''
 
 
@@ -525,7 +524,7 @@ def admin_content(records, draft, student_names=()):
         if not record.pending:
             continue
         pending.append(request_card(record, show_member=True, review_form=review_form(record, draft)))
-    return f'''<p id="credit-review-guidance" class="document-summary">实得积分为申请积分乘以审核系数。系数可填 0 或正数，例如 0.5 或 1.25。时间均为北京时间。</p>
+    return f'''<p id="credit-review-guidance" class="document-summary">实得积分为申请积分乘以审核系数。系数可填 0、正数或分数，例如 0.5 或 6/9。时间均为北京时间。</p>
     <section class="credit-history" aria-labelledby="pending-credits">
       <h2 id="pending-credits">待审核申请（{len(pending)}）</h2>
       {''.join(pending) or '<p class="document-summary">暂无待审核申请。</p>'}

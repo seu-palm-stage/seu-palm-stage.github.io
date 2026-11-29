@@ -820,7 +820,7 @@ class LabSite:
             )
         except ValueError as error:
             notice = (str(error) if isinstance(error, CreditOverlapError)
-                      else '审核系数须为 0 或正数。审核理由选填，最多 1000 字。')
+                      else '审核系数请输入 0、正数或分数（如 6/9）。分母须大于 0。审核理由选填，最多 1000 字。')
             if record is not None:
                 return self.show_admin_credit_edit(record, notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
             return self.show_admin_credits(notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)

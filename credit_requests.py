@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Context, Decimal, localcontext
+from fractions import Fraction
 from hashlib import sha256
 from itertools import combinations, groupby
 import json
@@ -37,7 +38,7 @@ _OPERATIONS_BASE_ITEMS = {'operations-rota', 'operations-expenses', 'operations-
 _OPERATIONS_ACTIVITY = 'operations-activity-coordination'
 _EVENT_ORGANIZING_ITEMS = {'event-organizing-short', 'event-organizing-day'}
 _MAX_COEFFICIENT_CHARS = 16 * 1024
-COEFFICIENT_PATTERN = r'[+]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)'
+COEFFICIENT_PATTERN = r'[+]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+|[0-9]+[ ]*\/[ ]*0*[1-9][0-9]*)'
 _COEFFICIENT_INPUT = re.compile(COEFFICIENT_PATTERN)
 _DECIMAL_INPUT = re.compile(r'[+]?(?:[0-9]+(?:\.[0-9]{0,4})?|\.[0-9]{1,4})')
 _REQUEST_TOKEN = re.compile(r'[A-Za-z0-9_-]{1,128}')
@@ -93,6 +94,8 @@ _TABLE_SCHEMA = '''
     )
 '''
 
+CreditPoints = Decimal | Fraction
+
 
 @dataclass(frozen=True)
 class MenteePeriod:
@@ -121,7 +124,7 @@ class CreditRequest:
     requested_points: Decimal
     reason: str
     submitted_at: str
-    coefficient: Decimal | None
+    coefficient: CreditPoints | None
     review_reason: str | None
     reviewed_by: str | None
     reviewed_at: str | None
@@ -135,6 +138,7 @@ class CreditRequest:
     revision: int = 0
     withdrawn_at: str | None = None
     mentored_publications: tuple[MentoredPublication, ...] = ()
+    coefficient_text: str | None = None
 
     def __post_init__(self):
         if self.mentored_publications:
@@ -147,7 +151,7 @@ class CreditRequest:
         return self.coefficient is None and self.withdrawn_at is None
 
     @property
-    def approved_points(self) -> Decimal | None:
+    def approved_points(self) -> CreditPoints | None:
         if self.coefficient is None:
             return None
         return _product_points(self.requested_points, self.coefficient)
@@ -356,15 +360,20 @@ def _check_credit_overlap(db, member_name, claim, *, include_pending=True, exclu
                 raise conflict
 
 
-def _product_points(points, coefficient):
+def _product_points(points: Decimal, coefficient: CreditPoints) -> CreditPoints:
+    if isinstance(coefficient, Fraction):
+        return Fraction(points) * coefficient
     precision = len(points.as_tuple().digits) + len(coefficient.as_tuple().digits)
     with localcontext(Context(prec=precision)):
         return points * coefficient
 
 
-def sum_points(values: Iterable[Decimal]) -> Decimal:
+def sum_points(values: Iterable[CreditPoints]) -> CreditPoints:
     total = Decimal(0)
     for value in values:
+        if isinstance(total, Fraction) or isinstance(value, Fraction):
+            total = Fraction(total) + Fraction(value)
+            continue
         exponent = min(total.as_tuple().exponent, value.as_tuple().exponent)
         # Align both operands and allow one more digit for a carry.
         precision = max(total.adjusted(), value.adjusted()) - exponent + 2
@@ -405,7 +414,11 @@ def _from_fixed_units(units):
 
 
 def _coefficient_text(value):
-    error = 'Coefficient must be a finite nonnegative plain decimal within the review form size limit.'
+    error = 'Coefficient must be a finite nonnegative decimal or fraction within the review form size limit.'
+    if isinstance(value, Fraction):
+        if value < 0 or max(value.numerator.bit_length(), value.denominator.bit_length()) > _MAX_COEFFICIENT_CHARS * 4:
+            raise ValueError(error)
+        value = f'{Decimal(value.numerator):f}/{Decimal(value.denominator):f}'
     if isinstance(value, str):
         value = value.strip()
         if len(value) <= _MAX_COEFFICIENT_CHARS and _COEFFICIENT_INPUT.fullmatch(value):
@@ -424,6 +437,14 @@ def _coefficient_text(value):
     if len(text) > _MAX_COEFFICIENT_CHARS:
         raise ValueError(error)
     return text
+
+
+def _parse_coefficient(text: str) -> CreditPoints:
+    if '/' not in text:
+        return Decimal(text)
+    numerator, denominator = text.split('/', 1)
+    # Decimal preserves exact integer digits and avoids Python's digit limit for int strings.
+    return Fraction(int(Decimal(numerator)), int(Decimal(denominator)))
 
 
 def _required_text(value, label, limit):
@@ -733,7 +754,7 @@ def _credit_request(row):
         requested_points=_from_fixed_units(row['requested_units']),
         reason=row['reason'],
         submitted_at=row['submitted_at'],
-        coefficient=None if coefficient is None else Decimal(coefficient),
+        coefficient=None if coefficient is None else _parse_coefficient(coefficient),
         review_reason=row['review_reason'],
         reviewed_by=row['reviewed_by'],
         reviewed_at=row['reviewed_at'],
@@ -746,6 +767,7 @@ def _credit_request(row):
         mentored_publications=mentored_publications,
         revision=row['revision'],
         withdrawn_at=row['withdrawn_at'],
+        coefficient_text=coefficient,
     )
 
 
@@ -1023,7 +1045,8 @@ class CreditRequests:
         _validate_request_id(request_id)
         if amend or revision is not None:
             _validate_revision(revision)
-        coefficient = _coefficient_text(coefficient)
+        coefficient_text = _coefficient_text(coefficient)
+        positive_credit = _parse_coefficient(coefficient_text) > 0
         if isinstance(reason, str) and not reason.strip():
             reason = None
         elif reason is not None:
@@ -1041,7 +1064,7 @@ class CreditRequests:
                 return None
             if amend and row['revision'] == _MAX_REQUEST_ID:
                 raise ValueError('Request revision cannot be increased.')
-            if Decimal(coefficient) > 0:
+            if positive_credit:
                 request = _credit_request(row)
                 _check_credit_overlap(db, request.member_name, _record_claim(request),
                                       include_pending=False, exclude_request_id=request_id)
@@ -1049,7 +1072,7 @@ class CreditRequests:
                 UPDATE credit_requests
                 SET coefficient_text = ?, review_reason = ?, reviewed_by = ?, reviewed_at = ?, revision = revision + ?
                 WHERE {eligible}
-            ''', (coefficient, reason, reviewer_name, _utc_timestamp(), 1 if amend else 0, *identity))
+            ''', (coefficient_text, reason, reviewer_name, _utc_timestamp(), 1 if amend else 0, *identity))
             if not update.rowcount:
                 return None
             row = db.execute(
@@ -1070,7 +1093,7 @@ class CreditRequests:
             ''', (_utc_timestamp(), reviewer_name, request_id, own_withdrawn, reviewer_name))
             return update.rowcount == 1
 
-    def approved_totals(self) -> dict[str, Decimal]:
+    def approved_totals(self) -> dict[str, CreditPoints]:
         totals = {}
         with self._connect() as db:
             rows = db.execute('''
@@ -1081,7 +1104,7 @@ class CreditRequests:
             ''')
             for name, member_rows in groupby(rows, key=lambda row: row['member_name']):
                 totals[name] = sum_points(
-                    _product_points(_from_fixed_units(row['requested_units']), Decimal(row['coefficient_text']))
+                    _product_points(_from_fixed_units(row['requested_units']), _parse_coefficient(row['coefficient_text']))
                     for row in member_rows
                 )
         return totals

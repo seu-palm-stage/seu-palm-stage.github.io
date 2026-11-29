@@ -1,7 +1,8 @@
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, localcontext
+from fractions import Fraction
 from html import escape
 from html.parser import HTMLParser
 import re
@@ -122,21 +123,47 @@ def baseline_remaining(cell):
 
 
 def number_text(value):
+    if not value:
+        return '0'
+    if isinstance(value, Fraction):
+        numerator = Decimal(value.numerator)
+        denominator = value.denominator
+        twos = (denominator & -denominator).bit_length() - 1
+        remainder = denominator >> twos
+        fives = 0
+        while remainder % 5 == 0:
+            remainder //= 5
+            fives += 1
+        if remainder != 1:
+            return f'{numerator:f}/{Decimal(denominator):f}'
+        # A reduced fraction with only factors 2 and 5 terminates in base ten.
+        places = max(twos, fives)
+        with localcontext(Context(prec=len(numerator.as_tuple().digits) + places)):
+            value = numerator / Decimal(denominator)
     integer, separator, fraction = format(value, 'f').partition('.')
     fraction = fraction.rstrip('0')
     return integer + separator + fraction if fraction else integer
 
 
 def updated_cells(required, current, approved):
-    # Align the operands without losing digits when an approved total has a larger scale.
-    with localcontext() as context:
-        values = (required, current, approved)
-        scale = min(value.as_tuple().exponent for value in values)
-        context.prec = max(context.prec, max(value.adjusted() for value in values) - scale + 2)
-        current += approved
-        ratio = max(ZERO, min(ONE, current / required))
-        remaining = max(ZERO, required - current)
-        percent = f'{ratio * 100:.1f}'.removesuffix('.0') + '%'
+    if isinstance(approved, Fraction):
+        required, current = Fraction(required), Fraction(current) + approved
+        remaining = max(Fraction(0), required - current)
+        exact_ratio = max(Fraction(0), min(Fraction(1), current / required))
+        tenths = round(exact_ratio * 1000)
+        percent = f'{tenths // 10}.{tenths % 10}'.removesuffix('.0') + '%'
+        with localcontext(Context(prec=28)):
+            ratio = Decimal(exact_ratio.numerator) / Decimal(exact_ratio.denominator)
+    else:
+        # Align the operands without losing digits when an approved total has a larger scale.
+        with localcontext() as context:
+            values = (required, current, approved)
+            scale = min(value.as_tuple().exponent for value in values)
+            context.prec = max(context.prec, max(value.adjusted() for value in values) - scale + 2)
+            current += approved
+            ratio = max(ZERO, min(ONE, current / required))
+            remaining = max(ZERO, required - current)
+            percent = f'{ratio * 100:.1f}'.removesuffix('.0') + '%'
 
     progress = (
         f'<progress value="{number_text(ratio)}" max="1" aria-label="完成进度" '
@@ -145,7 +172,7 @@ def updated_cells(required, current, approved):
     return current, (f'{number_text(current)} 分', progress, f'{number_text(remaining)} 分')
 
 
-def render_progress(fragment: bytes, approved_totals: Mapping[str, Decimal]) -> bytes:
+def render_progress(fragment: bytes, approved_totals: Mapping[str, Decimal | Fraction]) -> bytes:
     try:
         source = fragment.decode('utf-8')
     except UnicodeDecodeError:
@@ -176,7 +203,7 @@ def render_progress(fragment: bytes, approved_totals: Mapping[str, Decimal]) -> 
     complete = 0
     for name, cells, required, current in rows:
         approved = approved_totals.get(name, ZERO)
-        if counts[name] == 1 and approved.is_finite() and approved:
+        if counts[name] == 1 and approved and (isinstance(approved, Fraction) or approved.is_finite()):
             current, contents = updated_cells(required, current, approved)
             changes.update({(cell.start, cell.end): text for cell, text in zip(cells[4:], contents)})
             scores_changed = True
@@ -206,7 +233,7 @@ def render_progress(fragment: bytes, approved_totals: Mapping[str, Decimal]) -> 
     return ''.join(output).encode('utf-8')
 
 
-def member_progress(fragment: bytes, member_name: str, approved_total: Decimal = ZERO) -> bytes:
+def member_progress(fragment: bytes, member_name: str, approved_total: Decimal | Fraction = ZERO) -> bytes:
     """Render an account's record from validated scalar fields, without copying source HTML."""
     if not fragment or not member_name:
         return NO_MEMBER_PROGRESS
@@ -230,7 +257,7 @@ def member_progress(fragment: bytes, member_name: str, approved_total: Decimal =
     if not MEMBER_GRADE.fullmatch(grade) or program not in MEMBER_PROGRAMS or required is None or required <= ZERO or current is None:
         return NO_MEMBER_PROGRESS
 
-    approved = approved_total if approved_total.is_finite() else ZERO
+    approved = approved_total if isinstance(approved_total, Fraction) or approved_total.is_finite() else ZERO
     _, (current_html, progress, remaining_html) = updated_cells(required, current, approved)
     if not approved:
         current_html = escape(cells[4].text.strip())
