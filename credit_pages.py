@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from urllib.parse import urlencode
 
-from credit_items import CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, PROJECT_PARTICIPATION_LIMIT
+from credit_items import CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, PAPER_PUBLICATION, PROJECTS, PROJECT_PARTICIPATION_LIMIT
 from credit_requests import COEFFICIENT_PATTERN, sum_points
 
 
@@ -66,6 +66,14 @@ def request_delete(record, *, member=None):
     </details>'''
 
 
+def request_item_label(record):
+    label = record.item_label or '原申请未填写事项'
+    item = CREDIT_ITEMS_BY_KEY.get(record.item_key)
+    if item and item.group == PAPER_PUBLICATION and label.startswith(f'{PROJECTS} · '):
+        return PAPER_PUBLICATION + label[len(PROJECTS):]
+    return label
+
+
 def request_card(record, *, show_member=False, review_form=''):
     approved_points = record.approved_points
     status = request_status(approved_points)
@@ -74,7 +82,7 @@ def request_card(record, *, show_member=False, review_form=''):
       <header class="credit-card-heading">{name}<span>{status}</span></header>
       <dl class="credit-record">
         <dt>申请时间</dt><dd>{time_tag(record.submitted_at)}</dd>
-        <dt>积分事项</dt><dd>{escape(record.item_label or '原申请未填写事项')}</dd>
+        <dt>积分事项</dt><dd>{escape(request_item_label(record))}</dd>
         <dt>服务日期</dt><dd>{service_date_range(record.start_date, record.end_date)}</dd>
         <dt>申请积分</dt><dd>{number(record.requested_points)} 分</dd>
         <dt>申请理由</dt><dd class="credit-reason">{escape(record.reason)}</dd>
@@ -149,7 +157,7 @@ def history_row(record, approved_points, member):
     actual = '—' if approved_points is None else f'{number(approved_points)} 分'
     deletion = request_delete(record, member=member) if member is not None else ''
     return f'''<tr>
-      <th scope="row">{escape(record.item_label or '原申请未填写事项')}</th>
+      <th scope="row">{escape(request_item_label(record))}</th>
       <td>{service_date_range(record.start_date, record.end_date)}</td>
       <td>{time_tag(record.submitted_at)}</td>
       <td class="credit-reason">{number(record.requested_points)} 分</td>

@@ -11,6 +11,8 @@ class CreditItem:
 
 
 PROJECTS = '组内项目参与'
+PAPER_PUBLICATION = '论文发表加分'
+PAPER_PUBLICATION_ANCHOR = 'paper-publication-credits'
 CAMPUS_ONLINE = '校内或线上'
 OFFLINE = '线下'
 PROJECT_PARTICIPATION_LIMIT = '同一成员在服务日期重叠时，最多计一项线下项目参与积分和一项校内或线上项目参与积分。'
@@ -36,14 +38,14 @@ CREDIT_ITEMS = (
     CreditItem('academic-campus-online', PROJECTS, '学术项目 · 校内或线上', '2 分/有效参与月', CAMPUS_ONLINE),
     CreditItem('academic-city-offsite', PROJECTS, '学术项目 · 同城校外线下', '4 分/有效参与月', OFFLINE),
     CreditItem('academic-away', PROJECTS, '学术项目 · 异地线下', '6 分/有效参与月', OFFLINE),
-    CreditItem('academic-strategy-submission', PROJECTS, '校内或线上学术项目 · 战略方向年度投稿',
-               '符合条件计 10 个有效参与月', CAMPUS_ONLINE),
-    CreditItem('academic-strategy-publication', PROJECTS, '校内或线上学术项目 · 战略方向论文发表', '符合条件另加 10 分'),
-    CreditItem('mixed-publication', PROJECTS, '线上混合项目 · 论文满足项目指标或结题', '符合条件另加 20 分'),
     CreditItem('engineering-delivery', PROJECTS, '线上工程项目 · 成果满足项目指标或结题', '符合条件另加 30 分'),
-    CreditItem('frontier-publication', PROJECTS, '学术项目 · 前沿重要方向论文发表', '学术项目相关积分翻倍'),
     CreditItem('project-final-bonus', PROJECTS, '项目最终奖励', '按分工、贡献、发表及项目完成度评定'),
-    CreditItem('publication-extra-credit', PROJECTS, '学术论文额外加分', '按论文价值、影响力或时间精力投入评定'),
+    CreditItem('academic-strategy-submission', PAPER_PUBLICATION, '校内或线上学术项目 · 战略方向年度投稿',
+               '符合条件计 10 个有效参与月', CAMPUS_ONLINE),
+    CreditItem('academic-strategy-publication', PAPER_PUBLICATION, '校内或线上学术项目 · 战略方向论文发表', '符合条件另加 10 分'),
+    CreditItem('mixed-publication', PAPER_PUBLICATION, '线上混合项目 · 论文满足项目指标或结题', '符合条件另加 20 分'),
+    CreditItem('frontier-publication', PAPER_PUBLICATION, '学术项目 · 前沿重要方向论文发表', '学术项目相关积分翻倍'),
+    CreditItem('publication-extra-credit', PAPER_PUBLICATION, '学术论文额外加分', '按论文价值、影响力或时间精力投入评定'),
     CreditItem('maintain-servers', RESOURCES, '组内服务器和账号管理', RESOURCE_RATE),
     CreditItem('maintain-computing-center', RESOURCES, '学校计算中心相关事宜', RESOURCE_RATE),
     CreditItem('maintain-equipment', RESOURCES, '共享设备、电脑、机械臂及公用耗材', RESOURCE_RATE),

@@ -6,6 +6,7 @@ import re
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
+from credit_items import PAPER_PUBLICATION, PAPER_PUBLICATION_ANCHOR
 from lab_accounts import Accounts
 
 
@@ -228,24 +229,28 @@ def render_document(document_id, config, source_path, roster=None):
     return article, metrics
 
 
-def table_of_contents():
+def table_of_contents(*, has_paper_publication=False):
     links = []
     for key, name in [('members', '成员与当前事项'), ('policy', '管理细则'), ('writing', '英文论文写作')]:
         links.append(f'<a class="toc-group" href="#{key}">{name}</a>')
-        links.extend(
-            f'<a href="#{anchor}">{label}</a>'
-            for anchor, level, label in SOURCES[key]['headings'].values() if level == 3
-        )
+        for anchor, level, label in SOURCES[key]['headings'].values():
+            if level != 3:
+                continue
+            links.append(f'<a href="#{anchor}">{label}</a>')
+            if has_paper_publication and anchor == 'service-standards':
+                links.append(f'<a href="#{PAPER_PUBLICATION_ANCHOR}">{PAPER_PUBLICATION}</a>')
     return '\n'.join(links)
 
 
 def document_fragment(articles):
+    articles = tuple(articles)
+    has_paper_publication = any(f'id="{PAPER_PUBLICATION_ANCHOR}"' in article for article in articles)
     return '\n'.join([
         '<div class="content-grid">',
         '<aside class="contents-sidebar">',
         '<nav class="toc" aria-labelledby="toc-label">',
         '<p class="toc-label" id="toc-label">本页目录</p>',
-        table_of_contents(),
+        table_of_contents(has_paper_publication=has_paper_publication),
         '</nav>',
         '</aside>',
         '<div class="document-stack">',
