@@ -2,11 +2,13 @@ import argparse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from decimal import Decimal
 from getpass import getpass
 from html import escape
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
+import json
 import logging
 from pathlib import Path
 import re
@@ -65,6 +67,23 @@ def editable_documents(data_dir):
     except (OSError, UnicodeError):
         return None
     return document_fragment(articles).encode('utf-8')
+
+
+def load_card_watermarks(data_dir):
+    if data_dir is None:
+        return {}
+    try:
+        cards = json.loads((data_dir / 'member-card-watermarks.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        LOGGER.warning('Private member watermark data could not be read.')
+        return {}
+    if not isinstance(cards, dict):
+        LOGGER.warning('Private member watermark data has an invalid format.')
+        return {}
+    return {name: card for name, card in cards.items()
+            if 0 < len(name) <= 40 and isinstance(card, str) and re.fullmatch(r'[0-9]{1,24}', card)}
 
 
 def watermark_layer(watermark):
@@ -274,6 +293,7 @@ class LabSite:
         self.attempts = {}
         self.purge_attempts_at = 0
         self.state_lock = Lock()
+        self.card_watermarks = load_card_watermarks(data_dir)
         self.mail_sender = None
         self.mail_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='password-mail')
         if data_dir is not None:
@@ -320,9 +340,12 @@ class LabSite:
         token = self.token(environ)
         with self.state_lock:
             session = self.session_store.get(token)
-            if session and session.role == 'student' and not self.accounts.student_enabled(session.student_key):
-                self.session_store.delete(token)
-                return None
+            if session and session.role == 'student':
+                if not self.accounts.student_enabled(session.student_key):
+                    self.session_store.delete(token)
+                    return None
+                if card := self.card_watermarks.get(session.name):
+                    session = replace(session, watermark=f'{session.name} · 一卡通号 {card}')
             return session
 
     def homepage(self, session=None, status=HTTPStatus.OK, notice='', extra=()):
