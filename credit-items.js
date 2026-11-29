@@ -29,25 +29,113 @@
     button.setAttribute('aria-label', `${button.textContent} ${label}`);
   }
 
-  function connectDates(entry) {
+  function connectDates(entry, onChange) {
     const start = entry.querySelector('[data-credit-start]');
     const end = entry.querySelector('[data-credit-end]');
+    const latestStart = start.max;
+    const earliestEnd = end.min;
     const updateBounds = () => {
-      start.max = end.value;
-      end.min = start.value;
+      start.max = end.value && (!latestStart || end.value < latestStart) ? end.value : latestStart;
+      end.min = start.value && (!earliestEnd || start.value > earliestEnd) ? start.value : earliestEnd;
+    };
+    const update = () => {
+      updateBounds();
+      onChange?.();
     };
     for (const input of [start, end]) {
-      input.addEventListener('input', updateBounds);
-      input.addEventListener('change', updateBounds);
+      input.addEventListener('input', update);
+      input.addEventListener('change', update);
     }
     updateBounds();
+  }
+
+  function completeMonths(start, end) {
+    const [startYear, startMonth, startDay] = start.split('-').map(Number);
+    const [endYear, endMonth, endDay] = end.split('-').map(Number);
+    const afterEnd = new Date(0);
+    afterEnd.setUTCFullYear(endYear, endMonth - 1, endDay + 1);
+    const year = afterEnd.getUTCFullYear();
+    const month = afterEnd.getUTCMonth();
+    const monthEnd = new Date(0);
+    monthEnd.setUTCFullYear(year, month + 1, 0);
+    const anniversaryDay = Math.min(startDay, monthEnd.getUTCDate());
+    const months = (year - startYear) * 12 + month + 1 - startMonth;
+    return months - Number(afterEnd.getUTCDate() < anniversaryDay);
+  }
+
+  function connectMentees(form) {
+    const rows = form.querySelector('[data-mentee-rows]');
+    const template = form.querySelector('[data-mentee-template]');
+    const add = form.querySelector('[data-mentee-add]');
+    const total = form.querySelector('[data-mentee-total]');
+    const zeroNotice = form.querySelector('[data-mentee-zero]');
+    const limit = Number(form.dataset.menteeLimit);
+
+    function updateScores() {
+      let totalMonths = 0;
+      let validRows = 0;
+      for (const row of rows.children) {
+        const start = row.querySelector('[data-credit-start]');
+        const end = row.querySelector('[data-credit-end]');
+        const output = row.querySelector('[data-mentee-points]');
+        end.setCustomValidity('');
+        if (!start.value || !end.value || !start.validity.valid || !end.validity.valid) {
+          output.value = '—';
+          continue;
+        }
+        const months = completeMonths(start.value, end.value);
+        output.value = `${months} 个月 · ${months / 2} 分`;
+        totalMonths += months;
+        validRows += 1;
+      }
+      total.value = validRows ? `${totalMonths / 2} 分` : '—';
+      const isZero = validRows > 0 && validRows === rows.children.length && totalMonths === 0;
+      zeroNotice.hidden = !isZero;
+      if (isZero) {
+        rows.firstElementChild.querySelector('[data-credit-end]').setCustomValidity(zeroNotice.textContent.trim());
+      }
+    }
+
+    function updateRows() {
+      add.disabled = rows.children.length >= limit;
+      for (const row of rows.children) {
+        row.querySelector('[data-mentee-remove]').hidden = rows.children.length === 1;
+      }
+      updateScores();
+    }
+
+    for (const row of rows.children) connectDates(row, updateScores);
+    add.hidden = false;
+    updateRows();
+
+    add.addEventListener('click', () => {
+      if (rows.children.length >= limit) return;
+      const row = template.content.firstElementChild.cloneNode(true);
+      rows.append(row);
+      connectDates(row, updateScores);
+      updateRows();
+      row.querySelector('[data-mentee-name]').focus();
+    });
+
+    rows.addEventListener('click', (event) => {
+      if (!(event.target instanceof Element)) return;
+      const remove = event.target.closest('[data-mentee-remove]');
+      if (!remove || rows.children.length === 1) return;
+      const row = remove.closest('[data-mentee-row]');
+      const next = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      updateRows();
+      next.querySelector('[data-mentee-name]').focus();
+    });
   }
 
   function register(entry) {
     const key = entry.dataset.creditEntry;
     selected.set(key, entry);
     entry.querySelector('[data-credit-remove]').hidden = false;
-    connectDates(entry);
+    const mentees = entry.querySelector('[data-mentee-form]');
+    if (mentees) connectMentees(mentees);
+    else connectDates(entry);
     showChoiceState(key);
   }
 

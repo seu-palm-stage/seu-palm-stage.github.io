@@ -21,6 +21,7 @@ PROJECT_PARTICIPATION_DURATION = ('完整参与整月计 1 个有效参与月，
                                   '集中投入远超正常月度工作量时，可按细则折算多个有效参与月。')
 RESOURCES = '公共资源维护'
 MENTORING = '新人培训'
+MENTOR_MONTHLY = 'mentor-monthly'
 ACADEMIC = '学术活动'
 APPLICATIONS = '项目申请材料撰写'
 OUTREACH = '宣传与资源获取'
@@ -90,9 +91,9 @@ CREDIT_ITEMS = (
     CreditItem('maintain-equipment', RESOURCES, '共享设备、电脑、机械臂及公用耗材',
                f'{RESOURCE_RATE}管理组内电脑和机械臂的岗位需在校内。'),
     CreditItem('maintain-shared-materials', RESOURCES, '共享代码、数据、文档和操作手册', RESOURCE_RATE),
-    CreditItem('mentor-monthly', MENTORING, '带教本科生或研零生',
+    CreditItem(MENTOR_MONTHLY, MENTORING, '带教本科生或研零生',
                '每带教 1 人计 0.5 分/月。担任 mentor 需至少发表 1 篇 CCF-A 类或同等认可度论文，'
-               '原则上每周与所带学生开会并及时回应问题。请填写实际带教人数、月份和指导内容。'),
+               '原则上每周与所带学生开会并及时回应问题。请逐人填写姓名和带教起止日期，按完整月自动计分。'),
     CreditItem('recruitment-interview', MENTORING, '面试有意向进组的学生', '0.5 分/人次，原则上每次至少半小时'),
     CreditItem('mentored-paper', MENTORING, '带教发表 CCF-A 类或相当认可度论文',
                '10 分/篇。请填写论文及实际指导内容，团队带教积分由 mentor 团队商议分配。'),

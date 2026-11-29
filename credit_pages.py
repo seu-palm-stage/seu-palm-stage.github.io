@@ -1,13 +1,14 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from html import escape
+from itertools import zip_longest
 from urllib.parse import urlencode
 
 from credit_items import (
-    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, PAPER_PUBLICATION, PROJECTS,
+    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY, PAPER_PUBLICATION, PROJECTS,
     PROJECT_PARTICIPATION_DURATION, PROJECT_PARTICIPATION_LIMIT,
 )
-from credit_requests import COEFFICIENT_PATTERN, sum_points
+from credit_requests import COEFFICIENT_PATTERN, MAX_MENTEES, MAX_MENTEE_NAME_LENGTH, MENTEE_FIELDS, sum_points
 
 
 BEIJING = timezone(timedelta(hours=8))
@@ -78,6 +79,17 @@ def request_item_label(record):
     return label
 
 
+def mentee_details(record):
+    if not record.mentee_periods:
+        return ''
+    rows = ''.join(
+        f'<li>{escape(period.name)} · {service_date_range(period.start_date, period.end_date)}'
+        f' · {period.months} 个月 · {number(period.points)} 分</li>'
+        for period in record.mentee_periods
+    )
+    return f'<dt>带教明细</dt><dd><ul class="credit-reason">{rows}</ul></dd>'
+
+
 def request_card(record, *, show_member=False, review_form=''):
     approved_points = record.approved_points
     status = request_status(approved_points)
@@ -89,6 +101,7 @@ def request_card(record, *, show_member=False, review_form=''):
         <dt>积分事项</dt><dd>{escape(request_item_label(record))}</dd>
         <dt>服务日期</dt><dd>{service_date_range(record.start_date, record.end_date)}</dd>
         <dt>申请积分</dt><dd>{number(record.requested_points)} 分</dd>
+        {mentee_details(record)}
         <dt>申请理由</dt><dd class="credit-reason">{escape(record.reason)}</dd>
         {review_details(record, approved_points)}
       </dl>
@@ -97,7 +110,40 @@ def request_card(record, *, show_member=False, review_form=''):
     </article>'''
 
 
-def credit_item_fields(item, points='', reason='', *, start='', end=''):
+def mentee_fields(name='', start='', end=''):
+    name_field, start_field, end_field = MENTEE_FIELDS
+    return f'''<fieldset class="credit-basket-entry credit-entry-fields" data-mentee-row>
+              <legend>带教对象</legend>
+              <label>本科生或研零生姓名
+                <input type="text" name="{name_field}" maxlength="{MAX_MENTEE_NAME_LENGTH}"
+                       value="{escape(name)}" data-mentee-name required>
+              </label>
+              <div class="credit-entry-dates">
+                <label>开始日期
+                  <input type="date" name="{start_field}" value="{escape(start)}" data-credit-start required>
+                </label>
+                <label>结束日期
+                  <input type="date" name="{end_field}" value="{escape(end)}" data-credit-end required>
+                </label>
+              </div>
+              <output data-mentee-points>—</output>
+              <button class="logout-button" type="button" data-mentee-remove hidden>移除带教对象</button>
+            </fieldset>'''
+
+
+def mentoring_fields(mentees):
+    rows = ''.join(mentee_fields(*row) for row in mentees) or mentee_fields()
+    return f'''<div class="credit-entry-fields" data-mentee-form data-mentee-limit="{MAX_MENTEES}">
+            <p class="credit-item-rule">每人按完整月计分，起止当天均计入。例如 3 月 10 日至 4 月 9 日计 1 个月。每人每个完整月计 0.5 分。</p>
+            <div class="credit-entries" data-mentee-rows>{rows}</div>
+            <button class="logout-button" type="button" data-mentee-add>添加带教对象</button>
+            <div><strong>申请积分合计</strong> <output data-mentee-total>—</output></div>
+            <p class="credit-notice" data-mentee-zero hidden>带教积分合计须大于 0 分才能提交。</p>
+            <template data-mentee-template>{mentee_fields()}</template>
+          </div>'''
+
+
+def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=()):
     key = escape(item.key)
     label = escape(item.label)
     reason_label = '具体事项和申请理由' if item.key == 'other' else '申请理由'
@@ -109,11 +155,11 @@ def credit_item_fields(item, points='', reason='', *, start='', end=''):
         date_notice_id = f'credit-date-notice-{key}'
         date_notice = f'<p id="{date_notice_id}" class="credit-notice">{escape(item.date_notice)}</p>'
         date_description = f'aria-describedby="{date_notice_id}" '
-    return f'''<fieldset class="credit-basket-entry" data-credit-entry="{key}">
-          <legend>{label}</legend>
-          {guidance}
-          <div class="credit-entry-fields">
-            {date_notice}
+    if item.key == MENTOR_MONTHLY:
+        score_fields = mentoring_fields(mentees)
+        reason_label = '申请理由及指导内容'
+    else:
+        score_fields = f'''{date_notice}
             <div class="credit-entry-dates">
               <div>
                 <label for="start-{key}">开始日期</label>
@@ -128,7 +174,12 @@ def credit_item_fields(item, points='', reason='', *, start='', end=''):
             </div>
             <label for="points-{key}">申请积分</label>
             <input id="points-{key}" name="points.{key}" type="number" min="0.0001"
-                   max="1000000" step="0.0001" value="{escape(points)}" {described_by}required>
+                   max="1000000" step="0.0001" value="{escape(points)}" {described_by}required>'''
+    return f'''<fieldset class="credit-basket-entry" data-credit-entry="{key}">
+          <legend>{label}</legend>
+          {guidance}
+          <div class="credit-entry-fields">
+            {score_fields}
             <label for="reason-{key}">{reason_label}</label>
             <textarea id="reason-{key}" name="reason.{key}" rows="3" maxlength="1000" required>{escape(reason)}</textarea>
             <button class="logout-button" type="button" data-credit-remove aria-label="移除 {label}" hidden>移除</button>
@@ -166,6 +217,9 @@ def credit_draft(draft):
             'start': draft.get('start_date', ''), 'end': draft.get('end_date', ''),
             'points': draft.get('requested_points', ''), 'reason': draft.get('reason', ''),
         }
+    if any(field in draft for field in MENTEE_FIELDS):
+        rows = list(zip_longest(*(draft.get(field, ()) for field in MENTEE_FIELDS), fillvalue=''))
+        items.setdefault(MENTOR_MONTHLY, {})['mentees'] = rows[:MAX_MENTEES]
     return items
 
 
@@ -182,6 +236,7 @@ def history_row(record, approved_points, member):
       <td><details>
         <summary>查看详情</summary>
         <dl class="credit-record">
+          {mentee_details(record)}
           <dt>申请理由</dt><dd class="credit-reason">{escape(record.reason)}</dd>
           {review_details(record)}
         </dl>
@@ -229,7 +284,7 @@ def member_content(records, token, draft):
         <h2 id="new-credit">新增积分</h2>
         <a href="#credit-basket" data-credit-basket-link{' hidden' if not selected else ''}>已选 <span data-credit-count>{len(selected)}</span> 项</a>
       </div>
-      <p class="document-summary">按<a href="/#service-standards" target="_blank" rel="noopener">公共服务计分标准</a>逐项填写服务日期、积分和理由。</p>
+      <p class="document-summary">按<a href="/#service-standards" target="_blank" rel="noopener">公共服务计分标准</a>逐项填写服务日期和理由，按表单提示填报积分。</p>
       <p class="document-summary">{PROJECT_PARTICIPATION_DURATION}{PROJECT_PARTICIPATION_LIMIT}</p>
       <noscript><p class="document-summary">启用 JavaScript 后可从列表添加或移除事项。</p></noscript>
       <p class="credit-picker-feedback" role="status" data-credit-feedback></p>

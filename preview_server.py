@@ -19,10 +19,13 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 from build_lab_site import SOURCES, document_fragment
-from credit_items import CREDIT_ITEMS_BY_KEY
+from credit_items import CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY
 from credit_pages import admin_content, admin_history, member_content, member_history
 from credit_progress import member_progress, render_progress
-from credit_requests import MAX_BATCH_ITEMS, CreditRequests, ProjectParticipationOverlap
+from credit_requests import (
+    MAX_BATCH_ITEMS, MAX_MENTEES, MENTEE_FIELDS, CreditRequests, MentoringCreditError,
+    ProjectParticipationOverlap,
+)
 from lab_accounts import Accounts, RESET_PASSWORD_MAX_LENGTH, RESET_PASSWORD_MIN_LENGTH, valid_new_password
 from lab_mail import MailConfigurationError, MailDeliveryError, load_mail_sender
 from lab_sessions import SessionStore
@@ -459,7 +462,8 @@ class LabSite:
             if not session or session.role != 'student':
                 return self.answer(HTTPStatus.FORBIDDEN)
         max_bytes = MAX_CREDIT_FORM_BYTES if is_credit_submission else MAX_FORM_BYTES
-        max_fields = 4 * MAX_BATCH_ITEMS + 1 if is_credit_submission else 4
+        repeated_fields = MENTEE_FIELDS if is_credit_submission else ()
+        max_fields = 4 * MAX_BATCH_ITEMS + 1 + len(MENTEE_FIELDS) * MAX_MENTEES if is_credit_submission else 4
         size = environ.get('CONTENT_LENGTH') or ''
         if not re.fullmatch(r'[0-9]{1,6}', size) or not 0 < int(size) <= max_bytes:
             return self.answer(HTTPStatus.BAD_REQUEST)
@@ -469,9 +473,9 @@ class LabSite:
         try:
             body = environ['wsgi.input'].read(int(size)).decode('ascii')
             values = parse_qs(body, max_num_fields=max_fields, keep_blank_values=True, errors='strict')
-            if any(len(items) != 1 for items in values.values()):
+            if any(len(items) != 1 for name, items in values.items() if name not in repeated_fields):
                 return self.answer(HTTPStatus.BAD_REQUEST)
-            fields = {name: items[0] for name, items in values.items()}
+            fields = {name: items if name in repeated_fields else items[0] for name, items in values.items()}
         except (ValueError, UnicodeError):
             return self.answer(HTTPStatus.BAD_REQUEST)
         if path == '/admin/students':
@@ -614,22 +618,30 @@ class LabSite:
                 expected = {'request_token'}
                 previous = {'request_token'}
                 entries = []
+                mentee_rows = None
                 for key in keys:
                     points_field, reason_field = f'points.{key}', f'reason.{key}'
                     start_field, end_field = f'start.{key}', f'end.{key}'
-                    expected.update((points_field, reason_field, start_field, end_field))
-                    previous.update((points_field, reason_field))
+                    if key == MENTOR_MONTHLY and (fields.keys().intersection(MENTEE_FIELDS) or points_field not in fields):
+                        columns = [fields.get(name, ()) for name in MENTEE_FIELDS]
+                        if not columns[0] or len({len(column) for column in columns}) != 1:
+                            raise MentoringCreditError('请为每位带教对象填写姓名、开始日期和结束日期。')
+                        mentee_rows = list(zip(*columns))
+                        expected.update((reason_field, *MENTEE_FIELDS))
+                    else:
+                        expected.update((points_field, reason_field, start_field, end_field))
+                        previous.update((points_field, reason_field))
                     item = CREDIT_ITEMS_BY_KEY[key]
                     entries.append((key, f'{item.group} · {item.label}',
                                     fields.get(points_field, ''), fields.get(reason_field, ''),
                                     fields.get(start_field), fields.get(end_field)))
-                if fields.keys() not in (expected, previous):
+                if fields.keys() != expected and (mentee_rows is not None or fields.keys() != previous):
                     raise ValueError('Incomplete or unexpected credit application fields.')
-                self.credit_requests.submit_batch(session.name, entries, fields['request_token'])
-        except ProjectParticipationOverlap as error:
+                self.credit_requests.submit_batch(session.name, entries, fields['request_token'], mentee_rows=mentee_rows)
+        except (ProjectParticipationOverlap, MentoringCreditError) as error:
             return self.show_member_credits(session, str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         except ValueError:
-            notice = '请为每项填写正数积分（最多四位小数）和理由，并选择有效的开始和结束日期。结束日期不能早于开始日期。'
+            notice = '请填写申请理由和有效起止日期。需手填积分的事项请填写正数（最多四位小数）。'
             return self.show_member_credits(session, notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         return self.answer(HTTPStatus.SEE_OTHER, redirect='/credits?submitted=1')
 
