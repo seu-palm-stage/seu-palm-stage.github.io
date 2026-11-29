@@ -3,6 +3,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from datetime import datetime
 from decimal import Decimal
 from getpass import getpass
 from html import escape
@@ -21,7 +22,7 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 from build_lab_site import SOURCES, document_fragment
 from credit_items import CREDIT_ITEMS_BY_KEY, MENTORED_PAPER, MENTORED_PAPER_KEYS, MENTOR_MONTHLY, RECRUITMENT_INTERVIEW
 from credit_pages import (
-    admin_content, admin_history, admin_review_edit_content, editable_credit_item, member_content,
+    BEIJING, admin_content, admin_history, admin_review_edit_content, editable_credit_item, member_content,
     member_edit_content, member_history, paper_input_columns,
 )
 from credit_progress import member_progress, render_progress
@@ -64,25 +65,28 @@ REVIEW_LINK = '<a class="logout-button admin-link" href="/admin/credits">审核�
 HISTORY_LINK = '<a class="logout-button admin-link" href="/credits/history">积分记录</a>'
 
 
-def credit_form_entry(key, fields, *, editing=False):
+def credit_form_entry(key, fields, *, editing=False, admin=False):
     point, reason, start, end = (f'{field}.{key}' for field in ('points', 'reason', 'start', 'end'))
     expected = {point, reason, start, end}
     details = {}
     item = CREDIT_ITEMS_BY_KEY.get(key)
     if item is not None and item.points_per_month is not None:
-        if point not in fields:
+        if point not in fields and not admin:
             expected.remove(point)
     elif key == MENTOR_MONTHLY and (editing or fields.keys() & MENTEE_FIELDS or point not in fields):
         columns = [fields.get(name, ()) for name in MENTEE_FIELDS]
         if not columns[0] or len({len(column) for column in columns}) != 1:
             raise MentoringCreditError('请为每位带教对象填写姓名、开始日期和结束日期。')
         expected = {reason, *MENTEE_FIELDS}
+        if admin:
+            expected.add(point)
         details['mentee_rows'] = list(zip(*columns))
     elif key == RECRUITMENT_INTERVIEW and (editing or INTERVIEW_NAME_FIELD in fields or point not in fields):
         names = fields.get(INTERVIEW_NAME_FIELD, ())
         if not names:
             raise InterviewCreditError('请填写至少一位面试学生的姓名。')
-        expected.remove(point)
+        if not admin:
+            expected.remove(point)
         expected.add(INTERVIEW_NAME_FIELD)
         details['interview_names'] = names
     elif key in PAPER_FIELDS_BY_ITEM:
@@ -115,6 +119,12 @@ def credit_record_number(value):
 def credit_query_id(query):
     name, _, value = query.partition('=')
     return credit_record_number(value) if name == 'id' else None
+
+
+def credit_edit_timestamp(value):
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?', value):
+        raise ValueError('Invalid local timestamp.')
+    return datetime.fromisoformat(value).replace(tzinfo=BEIJING).isoformat(timespec='seconds')
 
 
 def replace_login_section(site, section):
@@ -476,7 +486,7 @@ class LabSite:
             return self.reset_password_page(match[1] if match else '')
         if path not in {
             '/', '/search.js', '/admin', '/credits', '/credits/history', '/credits/edit', '/credit-items.js',
-            '/admin/credits', '/admin/credits/history', '/admin/credits/edit',
+            '/admin/credits', '/admin/credits/history', '/admin/credits/edit', '/admin/credits/edit.js',
         }:
             return self.answer(HTTPStatus.NOT_FOUND)
         session = self.current_session(environ)
@@ -507,13 +517,15 @@ class LabSite:
                 return self.get_member_credit_edit(session, environ.get('QUERY_STRING', ''))
             notice = '申请已提交，等待管理员审核。' if environ.get('QUERY_STRING') == 'submitted=1' else ''
             return self.show_member_credits(session, notice)
-        if path in {'/admin/credits', '/admin/credits/history', '/admin/credits/edit'}:
+        if path in {'/admin/credits', '/admin/credits/history', '/admin/credits/edit', '/admin/credits/edit.js'}:
             if session.role != 'admin':
                 return self.answer(HTTPStatus.FORBIDDEN)
             if path == '/admin/credits/history':
                 return self.get_admin_history(environ)
             if path == '/admin/credits/edit':
                 return self.get_admin_credit_edit(environ.get('QUERY_STRING', ''))
+            if path == '/admin/credits/edit.js':
+                return self.answer(HTTPStatus.OK, (ROOT / 'credit-items.js').read_bytes(), 'text/javascript')
             notices = {'reviewed=1': '审核已保存。', 'deleted=1': '记录已删除，学生端积分已更新。'}
             notice = notices.get(environ.get('QUERY_STRING'), '')
             return self.show_admin_credits(notice)
@@ -535,7 +547,11 @@ class LabSite:
             session = self.current_session(environ)
             if not session or session.role != 'student':
                 return self.answer(HTTPStatus.FORBIDDEN)
-        is_credit_form = path in {'/credits', '/credits/edit'}
+        if path == '/admin/credits/edit':
+            session = self.current_session(environ)
+            if not session or session.role != 'admin':
+                return self.answer(HTTPStatus.FORBIDDEN)
+        is_credit_form = path in {'/credits', '/credits/edit', '/admin/credits/edit'}
         max_bytes = MAX_CREDIT_FORM_BYTES if is_credit_form else MAX_FORM_BYTES
         repeated_fields = CREDIT_REPEATED_FIELDS if is_credit_form else ()
         max_fields = MAX_CREDIT_FORM_FIELDS if is_credit_form else 4
@@ -561,6 +577,8 @@ class LabSite:
             return self.edit_member_credit(session, fields)
         if path in {'/credits/withdraw', '/credits/delete'}:
             return self.manage_member_credit(session, fields, delete=path == '/credits/delete')
+        if path == '/admin/credits/edit' and fields.keys() & {'member_name', 'item_key', 'score_mode'}:
+            return self.edit_admin_credit(session, fields)
         if path in {'/admin/credits/review', '/admin/credits/edit'}:
             return self.review_credits(environ, fields, amend=path == '/admin/credits/edit')
         if path == '/admin/credits/delete':
@@ -717,7 +735,8 @@ class LabSite:
         return self.answer(status, credit_page('学生积分记录', content, notice))
 
     def show_admin_credit_edit(self, record, notice='', draft=None, status=HTTPStatus.OK):
-        content = admin_review_edit_content(record, draft or {})
+        student_names = [name for _, name, _, _ in self.accounts.students()]
+        content = admin_review_edit_content(record, draft or {}, student_names)
         return self.answer(status, credit_page('编辑审核结果', content, notice))
 
     def get_admin_credit_edit(self, query):
@@ -730,6 +749,57 @@ class LabSite:
         if record.coefficient is None or record.withdrawn_at:
             return self.show_admin_history(record.member_name, '只有已审核的申请可以编辑审核结果。', HTTPStatus.CONFLICT)
         return self.show_admin_credit_edit(record)
+
+    def edit_admin_credit(self, session, fields):
+        request_id = credit_record_number(fields.get('request_id', ''))
+        revision = credit_record_number(fields.get('revision', ''))
+        if not request_id or revision is None:
+            return self.answer(HTTPStatus.BAD_REQUEST)
+        record = self.credit_requests.get_request(request_id)
+        if record is None:
+            return self.answer(HTTPStatus.NOT_FOUND)
+        conflict = '申请状态或审核结果已更新，请查看当前记录。'
+        if record.coefficient is None or record.withdrawn_at or record.revision != revision:
+            return self.show_admin_history(record.member_name, conflict, HTTPStatus.CONFLICT)
+
+        member = fields.get('member_name', '')
+        student_names = {name for _, name, _, _ in self.accounts.students()}
+        item = fields.get('item_key', '')
+        original = editable_credit_item(record)
+        score_mode = fields.get('score_mode', '')
+        common = {'request_id', 'revision', 'member_name', 'item_key', 'submitted_at', 'reviewed_at', 'reviewed_by', 'score_mode'}
+        try:
+            if member != record.member_name and member not in student_names:
+                raise ValueError('Unknown member.')
+            if item not in CREDIT_ITEMS_BY_KEY and item != original.key:
+                raise ValueError('Unknown credit item.')
+            if score_mode not in {'coefficient', 'approved_points'}:
+                raise ValueError('Invalid score mode.')
+            entry_fields, values, details = credit_form_entry(item, fields, editing=True, admin=True)
+            if fields.keys() - {'reason'} != common | entry_fields | {score_mode}:
+                raise ValueError('Incomplete or unexpected credit fields.')
+            points, reason, start, end = values
+            item_key, item_label = record.item_key, record.item_label
+            if item != original.key:
+                selected = CREDIT_ITEMS_BY_KEY[item]
+                item_key, item_label = item, f'{selected.group} · {selected.label}'
+            updated = self.credit_requests.edit_reviewed(
+                request_id, revision, actor=session.name, member_name=member, item_key=item_key, item_label=item_label,
+                requested_points=points, reason=reason, start_date=start or None, end_date=end or None,
+                submitted_at=credit_edit_timestamp(fields['submitted_at']), reviewed_by=fields['reviewed_by'],
+                reviewed_at=credit_edit_timestamp(fields['reviewed_at']), review_reason=fields.get('reason', ''),
+                **{score_mode: fields[score_mode]}, **details,
+            )
+        except CREDIT_FORM_ERRORS as error:
+            return self.show_admin_credit_edit(record, str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
+        except ValueError:
+            notice = '请检查申请人、积分事项、日期、申请积分和审核信息。审核时间不得早于申请时间。'
+            return self.show_admin_credit_edit(record, notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
+        if updated is None:
+            current = self.credit_requests.get_request(request_id)
+            return self.show_admin_history((current or record).member_name, conflict, HTTPStatus.CONFLICT)
+        query = urlencode({'member': updated.member_name, 'updated': '1'})
+        return self.answer(HTTPStatus.SEE_OTHER, redirect='/admin/credits/history?' + query)
 
     def get_admin_history(self, environ):
         query = environ.get('QUERY_STRING', '')

@@ -49,15 +49,21 @@ _HALF_POINT_UNITS = 5 * 10 ** (_POINTS_PLACES - 1)
 _MAX_POINTS = Decimal('1000000')
 _MAX_REQUEST_ID = 2**63 - 1
 _DETAIL_COLUMNS = ('mentee_periods', 'interview_names', 'mentored_publication')
+_ADMIN_EDIT_COLUMNS = ('original_member_name', 'original_item_key', 'original_request_token',
+                       'admin_edited_by', 'admin_edited_at')
 _SUBMISSION_COLUMNS = ('requested_units', 'reason', 'item_key', 'start_date', 'end_date', *_DETAIL_COLUMNS)
 _REQUEST_COLUMNS = (
     'id, member_name, requested_units, reason, submitted_at, '
     'coefficient_text, review_reason, reviewed_by, reviewed_at, item_key, item_label, '
-    'start_date, end_date, revision, withdrawn_at, ' + ', '.join(_DETAIL_COLUMNS)
+    'start_date, end_date, revision, withdrawn_at, admin_edited_by, admin_edited_at, ' + ', '.join(_DETAIL_COLUMNS)
 )
+_ORIGINAL_MEMBER = 'COALESCE(original_member_name, member_name)'
+_ORIGINAL_TOKEN = 'COALESCE(original_request_token, request_token)'
+_ORIGINAL_ITEM = 'CASE WHEN original_member_name IS NULL THEN item_key ELSE original_item_key END'
+_REPLAY_COLUMNS = f'{_REQUEST_COLUMNS}, deleted_at, submission_fingerprint, {_ORIGINAL_ITEM} AS replay_item_key'
 _OPTIONAL_COLUMNS = (
     'item_key', 'item_label', 'batch_token', 'start_date', 'end_date',
-    'deleted_at', 'deleted_by', 'revision', 'withdrawn_at', 'submission_fingerprint', *_DETAIL_COLUMNS,
+    'deleted_at', 'deleted_by', 'revision', 'withdrawn_at', 'submission_fingerprint', *_DETAIL_COLUMNS, *_ADMIN_EDIT_COLUMNS,
 )
 _TABLE_SCHEMA = '''
     CREATE TABLE {table_name} (
@@ -84,6 +90,11 @@ _TABLE_SCHEMA = '''
         revision INTEGER NOT NULL DEFAULT 0 CHECK (typeof(revision) = 'integer' AND revision >= 0),
         withdrawn_at TEXT,
         submission_fingerprint TEXT,
+        original_member_name TEXT,
+        original_item_key TEXT,
+        original_request_token TEXT,
+        admin_edited_by TEXT,
+        admin_edited_at TEXT,
         deleted_at TEXT,
         deleted_by TEXT CHECK ((deleted_at IS NULL) = (deleted_by IS NULL)),
         UNIQUE (member_name, request_token),
@@ -139,6 +150,8 @@ class CreditRequest:
     withdrawn_at: str | None = None
     mentored_publications: tuple[MentoredPublication, ...] = ()
     coefficient_text: str | None = None
+    admin_edited_by: str | None = None
+    admin_edited_at: str | None = None
 
     def __post_init__(self):
         if self.mentored_publications:
@@ -571,13 +584,21 @@ def _mentee_periods(rows):
         periods.append(MenteePeriod(name, start_date, end_date, _complete_months(start, end)))
     if not periods:
         raise MentoringCreditError(_MENTEE_REQUIRED)
+    return periods
+
+
+def _mentoring_dates(periods):
+    return min(period.start_date for period in periods), max(period.end_date for period in periods)
+
+
+def _mentoring_points(periods):
     months = sum(period.months for period in periods)
     if not months:
         raise MentoringCreditError('所填带教时段均不足一个完整月，本次申请没有可计积分。')
     points = _from_fixed_units(months * _HALF_POINT_UNITS)
     if points > _MAX_POINTS:
         raise MentoringCreditError('本次带教申请的积分超出可提交范围。')
-    return periods, points
+    return points
 
 
 def _interview_names(names):
@@ -646,22 +667,24 @@ def _mentored_publication_rows(rows, item_key):
 
 def _application_values(
     item_key, requested_points, reason, start_date, end_date, *,
-    mentee_rows=None, interview_names=None, mentored_publication=None, mentored_publications=None,
+    mentee_rows=None, interview_names=None, mentored_publication=None, mentored_publications=None, manual_points=False,
 ):
     mentee_snapshot = interview_snapshot = publication_snapshot = None
     monthly_item = _monthly_item(item_key)
-    if monthly_item is not None:
+    if monthly_item is not None and not manual_points:
         requested_points = _monthly_duration_points(monthly_item, start_date, end_date)
     elif item_key == MENTOR_MONTHLY and mentee_rows is not None:
-        periods, requested_points = _mentee_periods(mentee_rows)
-        start_date = min(period.start_date for period in periods)
-        end_date = max(period.end_date for period in periods)
+        periods = _mentee_periods(mentee_rows)
+        if not manual_points:
+            requested_points = _mentoring_points(periods)
+        start_date, end_date = _mentoring_dates(periods)
         mentee_snapshot = json.dumps([asdict(period) for period in periods], ensure_ascii=False, separators=(',', ':'))
     else:
         start_date, end_date = _submission_dates(start_date, end_date)
     if item_key == RECRUITMENT_INTERVIEW and interview_names is not None:
         names = _interview_names(interview_names)
-        requested_points = _from_fixed_units(len(names) * _HALF_POINT_UNITS)
+        if not manual_points:
+            requested_points = _from_fixed_units(len(names) * _HALF_POINT_UNITS)
         interview_snapshot = json.dumps(names, ensure_ascii=False, separators=(',', ':'))
     if item_key == MENTORED_PAPER and mentored_publication is not None:
         if not isinstance(mentored_publication, (tuple, list)) or len(mentored_publication) != len(MENTORED_PUBLICATION_FIELDS):
@@ -733,6 +756,23 @@ def _utc_timestamp():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
+def _review_timestamp(value, label) -> datetime:
+    value = _required_text(value, label, 64)
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        pass
+    raise ValueError(f'{label} must be an ISO timestamp with a UTC offset.')
+
+
+def _review_reason(value):
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
+    return _required_text(value, 'Review reason', 1000)
+
+
 def _credit_details(snapshots):
     periods, interview_names, publication = snapshots
     papers = json.loads(publication) if publication is not None else []
@@ -768,6 +808,8 @@ def _credit_request(row):
         revision=row['revision'],
         withdrawn_at=row['withdrawn_at'],
         coefficient_text=coefficient,
+        admin_edited_by=row['admin_edited_by'],
+        admin_edited_at=row['admin_edited_at'],
     )
 
 
@@ -803,7 +845,7 @@ class CreditRequests:
             elif 'coefficient_units' in columns:
                 _migrate_coefficients(db, columns)
             else:
-                for column in (*_DETAIL_COLUMNS, 'withdrawn_at', 'submission_fingerprint'):
+                for column in (*_DETAIL_COLUMNS, 'withdrawn_at', 'submission_fingerprint', *_ADMIN_EDIT_COLUMNS):
                     if column not in columns:
                         db.execute(f'ALTER TABLE credit_requests ADD COLUMN {column} TEXT')
                 if 'revision' not in columns:
@@ -820,9 +862,13 @@ class CreditRequests:
                 CREATE INDEX IF NOT EXISTS credit_requests_member_id
                     ON credit_requests (member_name, id DESC)
             ''')
-            db.execute('''
-                CREATE INDEX IF NOT EXISTS credit_requests_member_batch
-                    ON credit_requests (member_name, batch_token)
+            db.execute(f'''
+                CREATE UNIQUE INDEX IF NOT EXISTS credit_requests_original_token
+                    ON credit_requests ({_ORIGINAL_MEMBER}, {_ORIGINAL_TOKEN})
+            ''')
+            db.execute(f'''
+                CREATE INDEX IF NOT EXISTS credit_requests_original_batch
+                    ON credit_requests ({_ORIGINAL_MEMBER}, batch_token)
                     WHERE batch_token IS NOT NULL
             ''')
 
@@ -843,12 +889,12 @@ class CreditRequests:
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if db.execute(
-                'SELECT 1 FROM credit_requests WHERE member_name = ? AND batch_token = ? LIMIT 1',
+                f'SELECT 1 FROM credit_requests WHERE {_ORIGINAL_MEMBER} = ? AND batch_token = ? LIMIT 1',
                 (member_name, request_token),
             ).fetchone():
                 raise ValueError('Request token is already associated with a different submission.')
-            query = (f'SELECT {_REQUEST_COLUMNS}, deleted_at, submission_fingerprint FROM credit_requests '
-                     'WHERE member_name = ? AND request_token = ?')
+            query = (f'SELECT {_REPLAY_COLUMNS} FROM credit_requests '
+                     f'WHERE {_ORIGINAL_MEMBER} = ? AND {_ORIGINAL_TOKEN} = ?')
             row = db.execute(query, (member_name, request_token)).fetchone()
             if row is None:
                 _require_item_details(item_key)
@@ -867,7 +913,9 @@ class CreditRequests:
                 ''', (member_name, units, reason, request_token, _utc_timestamp(),
                       item_key, item_label, start_date, end_date))
                 row = db.execute(query, (member_name, request_token)).fetchone()
-            elif not _replays_application(row, item_key, requested_points, reason, start_date, end_date):
+            elif row['replay_item_key'] != item_key or not _replays_application(
+                row, item_key, requested_points, reason, start_date, end_date,
+            ):
                 raise ValueError('Request token is already associated with a different submission.')
             if row['deleted_at'] is not None:
                 raise ValueError('This credit request was deleted.')
@@ -905,19 +953,19 @@ class CreditRequests:
         _check_detail_items(applications, **details)
 
         query = f'''
-            SELECT {_REQUEST_COLUMNS}, deleted_at, submission_fingerprint FROM credit_requests
-            WHERE member_name = ? AND batch_token = ? ORDER BY id
+            SELECT {_REPLAY_COLUMNS} FROM credit_requests
+            WHERE {_ORIGINAL_MEMBER} = ? AND batch_token = ? ORDER BY id
         '''
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if db.execute(
-                'SELECT 1 FROM credit_requests WHERE member_name = ? AND request_token = ?',
+                f'SELECT 1 FROM credit_requests WHERE {_ORIGINAL_MEMBER} = ? AND {_ORIGINAL_TOKEN} = ?',
                 (member_name, request_token),
             ).fetchone():
                 raise ValueError('Request token is already associated with a different submission.')
             rows = db.execute(query, (member_name, request_token)).fetchall()
             if rows:
-                previous = {row['item_key']: row for row in rows}
+                previous = {row['replay_item_key']: row for row in rows}
                 if previous.keys() != applications.keys() or any(
                     not _replays_application(previous[key], key, points, reason, start_date, end_date, **details)
                     for key, (points, reason, _, start_date, end_date) in applications.items()
@@ -1039,6 +1087,91 @@ class CreditRequests:
             ''', (request_id,)).fetchone()
             return _credit_request(row) if row is not None else None
 
+    def edit_reviewed(
+        self, request_id, revision, *, actor, member_name, item_key, item_label, requested_points, reason,
+        start_date, end_date, submitted_at, reviewed_by, reviewed_at, review_reason='', coefficient=None,
+        approved_points=None, mentee_rows=None, interview_names=None, mentored_publications=None,
+        mentored_publication=None,
+    ) -> CreditRequest | None:
+        _validate_request_id(request_id)
+        _validate_revision(revision)
+        actor = _required_text(actor, 'Administrator name', 40)
+        member_name = _required_text(member_name, 'Member name', 40)
+        reviewed_by = _required_text(reviewed_by, 'Reviewer name', 40)
+        submitted_at = _review_timestamp(submitted_at, 'Submission time')
+        reviewed_at = _review_timestamp(reviewed_at, 'Review time')
+        review_reason = _review_reason(review_reason)
+        if (coefficient is None) == (approved_points is None):
+            raise ValueError('Specify either a review coefficient or actual approved points.')
+        if item_key is not None and not isinstance(item_key, str):
+            raise ValueError('Invalid credit item key.')
+        details = {'mentee_rows': mentee_rows, 'interview_names': interview_names,
+                   'mentored_publication': mentored_publication, 'mentored_publications': mentored_publications}
+
+        with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute(f'''
+                SELECT {_REQUEST_COLUMNS}, request_token, submission_fingerprint FROM credit_requests
+                WHERE id = ? AND revision = ? AND coefficient_text IS NOT NULL
+                      AND deleted_at IS NULL AND withdrawn_at IS NULL
+            ''', (request_id, revision)).fetchone()
+            if row is None:
+                return None
+            if revision == _MAX_REQUEST_ID:
+                raise ValueError('Request revision cannot be increased.')
+            if reviewed_at < submitted_at:
+                raise ValueError('Review time cannot be earlier than submission time.')
+
+            keep_item = item_key == row['item_key']
+            if item_key not in CREDIT_ITEMS_BY_KEY:
+                if not keep_item or (item_label is not None and item_label != row['item_label']):
+                    raise ValueError('Choose an active credit item or keep the original archived item.')
+                item_label = row['item_label']
+            elif item_label is not None or not keep_item or row['item_label'] is not None:
+                item_label = _validated_label(item_key, item_label)
+
+            _check_detail_items((item_key,), **details)
+            old_snapshots = tuple(row[column] for column in _DETAIL_COLUMNS)
+            if keep_item and item_key == MENTOR_MONTHLY and mentee_rows is None and old_snapshots[0] is not None:
+                saved_periods, _, _ = _credit_details(old_snapshots)
+                if saved_periods:
+                    start_date, end_date = _mentoring_dates(saved_periods)
+            units, reason, start_date, end_date, snapshots = _application_values(
+                item_key, requested_points, reason, start_date, end_date, manual_points=True, **details,
+            )
+            if keep_item and not any(snapshots):
+                snapshots = old_snapshots
+            elif not keep_item:
+                _require_item_details(item_key, any(snapshots))
+            if start_date is None and (not keep_item or row['start_date'] is not None or row['end_date'] is not None):
+                raise ValueError('Both activity dates are required.')
+
+            if approved_points is not None:
+                actual = _parse_coefficient(_coefficient_text(approved_points))
+                coefficient = Fraction(actual) / Fraction(_from_fixed_units(units))
+            coefficient_text = _coefficient_text(coefficient)
+            if _parse_coefficient(coefficient_text) > 0:
+                claim = _claim(item_key, reason, start_date, end_date, *_credit_details(snapshots))
+                _check_credit_overlap(db, member_name, claim, include_pending=False, exclude_request_id=request_id)
+
+            fingerprint = row['submission_fingerprint'] or _submission_fingerprint(_submission_values(row))
+            # The leading dot cannot occur on an original token, and the ID is unique across members.
+            token = row['request_token'] if member_name == row['member_name'] else f'.admin-edit.{request_id}'
+            db.execute(f'''
+                UPDATE credit_requests
+                SET original_member_name = {_ORIGINAL_MEMBER}, original_item_key = {_ORIGINAL_ITEM},
+                    original_request_token = {_ORIGINAL_TOKEN}, request_token = ?, member_name = ?,
+                    item_key = ?, item_label = ?, requested_units = ?, reason = ?, start_date = ?, end_date = ?,
+                    submitted_at = ?, coefficient_text = ?, reviewed_by = ?, reviewed_at = ?, review_reason = ?,
+                    mentee_periods = ?, interview_names = ?, mentored_publication = ?, submission_fingerprint = ?,
+                    admin_edited_by = ?, admin_edited_at = ?, revision = revision + 1
+                WHERE id = ?
+            ''', (token, member_name, item_key, item_label, units, reason, start_date, end_date, submitted_at.isoformat(),
+                  coefficient_text, reviewed_by, reviewed_at.isoformat(), review_reason, *snapshots, fingerprint,
+                  actor, _utc_timestamp(), request_id))
+            edited = db.execute(f'SELECT {_REQUEST_COLUMNS} FROM credit_requests WHERE id = ?', (request_id,)).fetchone()
+            return _credit_request(edited)
+
     def review(
         self, request_id, coefficient, reason='', reviewer_name=None, *, revision=None, amend: bool = False,
     ) -> CreditRequest | None:
@@ -1047,10 +1180,7 @@ class CreditRequests:
             _validate_revision(revision)
         coefficient_text = _coefficient_text(coefficient)
         positive_credit = _parse_coefficient(coefficient_text) > 0
-        if isinstance(reason, str) and not reason.strip():
-            reason = None
-        elif reason is not None:
-            reason = _required_text(reason, 'Review reason', 1000)
+        reason = _review_reason(reason)
         reviewer_name = _required_text(reviewer_name, 'Reviewer name', 40)
 
         review_state = 'IS NOT NULL' if amend else 'IS NULL'

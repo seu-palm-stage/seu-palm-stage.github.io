@@ -76,7 +76,7 @@
 
   function connectMentees(form) {
     const total = form.querySelector('[data-mentee-total]');
-    const zeroNotice = form.querySelector('[data-mentee-zero]');
+    const zeroNotice = form.hasAttribute('data-mentee-admin') ? null : form.querySelector('[data-mentee-zero]');
 
     function connectMentee(row, update) {
       connectDates(row, update);
@@ -124,7 +124,9 @@
         note.hidden = false;
         row.querySelector('[data-credit-end]').setCustomValidity(note.textContent.trim());
       }
-      total.value = validRows ? `${totalMonths / 2} 分` : '—';
+      if (total) total.value = validRows ? `${totalMonths / 2} 分` : '—';
+      if (!zeroNotice) return;
+
       const isZero = conflictingRows.size === 0 && validRows > 0 && validRows === rows.length && totalMonths === 0;
       zeroNotice.hidden = !isZero;
       if (isZero) {
@@ -274,9 +276,53 @@
     });
   }
 
+  function connectAdminEditor(editor) {
+    const item = editor.querySelector('[data-admin-credit-item]');
+    const fields = editor.querySelector('[data-admin-credit-entry]');
+    const original = fields.querySelector('[data-credit-entry]');
+    const drafts = new Map([[original.dataset.creditEntry, original]]);
+    const templates = new Map(Array.from(editor.querySelectorAll('[data-admin-credit-template]'),
+      (template) => [template.dataset.adminCreditTemplate, template]));
+    connectEntry(original);
+
+    item.addEventListener('change', () => {
+      const key = item.value;
+      const draft = drafts.get(key);
+      if (draft) {
+        fields.replaceChildren(draft);
+        return;
+      }
+
+      const template = templates.get(key);
+      if (!template) return;
+      const entry = template.content.firstElementChild.cloneNode(true);
+      fields.replaceChildren(entry);
+      connectEntry(entry);
+      drafts.set(key, entry);
+    });
+
+    const scoreGroups = editor.querySelectorAll('[data-review-score]');
+    function updateScoreMode() {
+      const mode = editor.querySelector('input[name="score_mode"]:checked')?.value;
+      for (const group of scoreGroups) {
+        const active = group.dataset.reviewScore === mode;
+        group.hidden = !active;
+        group.querySelector('input').disabled = !active;
+      }
+    }
+
+    for (const option of editor.querySelectorAll('input[name="score_mode"]')) {
+      option.addEventListener('change', updateScoreMode);
+    }
+    updateScoreMode();
+  }
+
   const picker = document.querySelector('[data-credit-picker]');
   if (picker) connectPicker(picker);
 
   const editedEntry = document.querySelector('[data-credit-editor] [data-credit-entry]');
   if (editedEntry) connectEntry(editedEntry);
+
+  const adminEditor = document.querySelector('[data-admin-credit-editor]');
+  if (adminEditor) connectAdminEditor(adminEditor);
 })();

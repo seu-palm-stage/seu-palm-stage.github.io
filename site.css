@@ -465,7 +465,7 @@ math[display="block"] { margin-block: .6rem; }
 .credit-panel h2 { margin: 0 0 .7rem; }
 .credit-form { display: grid; gap: .5rem; max-width: 38rem; }
 .credit-form label { font-weight: 650; }
-.credit-form :is(input:not([type="hidden"]), textarea) {
+.credit-form :is(input:not([type="hidden"]):not([type="radio"]), select, textarea) {
   width: 100%;
   border: 1px solid #8497a9;
   border-radius: .4rem;

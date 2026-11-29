@@ -181,14 +181,16 @@ def mentee_fields(name='', start='', end=''):
             </fieldset>'''
 
 
-def mentoring_fields(mentees):
+def mentoring_fields(mentees, *, admin=False):
     rows = ''.join(mentee_fields(*row) for row in mentees) or mentee_fields()
-    return f'''<div class="credit-entry-fields" data-mentee-form data-mentee-limit="{MAX_MENTEES}">
+    mode = ' data-mentee-admin' if admin else ''
+    total_label = '按带教日期计算的参考积分' if admin else '申请积分合计'
+    return f'''<div class="credit-entry-fields" data-mentee-form data-mentee-limit="{MAX_MENTEES}"{mode}>
             <p class="credit-item-rule">每人每满一个月计 0.5 分，不足一个月的部分不计分。起止当天均计入，例如 3 月 10 日至 4 月 9 日计 1 个月。</p>
             <p class="credit-item-rule">同一申请人为同一学生申报的带教日期不得重叠。带教不同学生时，请分别填写各自的起止日期。</p>
             <div class="credit-entries" data-mentee-rows>{rows}</div>
             <button class="logout-button" type="button" data-mentee-add>添加带教对象</button>
-            <div><strong>申请积分合计</strong> <output data-mentee-total>—</output></div>
+            <div><strong>{total_label}</strong> <output data-mentee-total>—</output></div>
             <p class="credit-notice" data-mentee-zero hidden>带教积分合计须大于 0 分才能提交。</p>
             <template data-mentee-template>{mentee_fields()}</template>
           </div>'''
@@ -204,12 +206,13 @@ def interview_name_field(name=''):
             </div>'''
 
 
-def interview_fields(names):
+def interview_fields(names, *, admin=False):
     rows = ''.join(interview_name_field(name) for name in names) or interview_name_field()
+    total_label = '按人次计算的参考积分' if admin else '申请积分合计'
     return f'''<div class="credit-entry-fields" data-interview-form data-interview-limit="{MAX_INTERVIEW_NAMES}">
             <div class="credit-entries" data-interview-rows>{rows}</div>
             <button class="logout-button" type="button" data-interview-add>添加面试学生</button>
-            <div><strong>申请积分合计</strong> <output data-interview-total>—</output></div>
+            <div><strong>{total_label}</strong> <output data-interview-total>—</output></div>
             <template data-interview-template>{interview_name_field()}</template>
           </div>'''
 
@@ -253,7 +256,8 @@ def monthly_score_fields(item):
           </div>'''
 
 
-def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=(), interview_names=(), publications=()):
+def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=(), interview_names=(), publications=(),
+                       admin=False, dates_required=True):
     key = escape(item.key)
     label = escape(item.label)
     reason_label = '具体事项和申请理由' if item.key == 'other' else '申请理由'
@@ -265,35 +269,39 @@ def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=
         date_notice_id = f'credit-date-notice-{key}'
         date_notice = f'<p id="{date_notice_id}" class="credit-notice">{escape(item.date_notice)}</p>'
         date_description = f'aria-describedby="{date_notice_id}" '
+    points_label = '申请积分合计' if item.key in MENTORED_PAPER_KEYS else '申请积分'
+    points_input = f'''
+            <label for="points-{key}">{points_label}</label>
+            <input id="points-{key}" name="points.{key}" type="number" min="0.0001"
+                   max="1000000" step="0.0001" value="{escape(points)}" {described_by}required>'''
     if item.key == MENTOR_MONTHLY:
-        score_fields = mentoring_fields(mentees)
+        score_fields = mentoring_fields(mentees, admin=admin)
+        if admin:
+            score_fields += points_input
         reason_label = '申请理由及指导内容'
     else:
         date_limits = 'min="0001-01-01" max="9999-12-31" ' if item.points_per_month is not None else ''
+        required = ' required' if dates_required else ''
         date_fields = f'''{date_notice}
             <div class="credit-entry-dates">
               <div>
                 <label for="start-{key}">开始日期</label>
                 <input id="start-{key}" name="start.{key}" type="date" value="{escape(start)}"
-                       {date_limits}{date_description}data-credit-start required>
+                       {date_limits}{date_description}data-credit-start{required}>
               </div>
               <div>
                 <label for="end-{key}">结束日期</label>
                 <input id="end-{key}" name="end.{key}" type="date" value="{escape(end)}"
-                       {date_limits}{date_description}data-credit-end required>
+                       {date_limits}{date_description}data-credit-end{required}>
               </div>
             </div>'''
-        points_label = '申请积分合计' if item.key in MENTORED_PAPER_KEYS else '申请积分'
-        score_fields = f'''
-            <label for="points-{key}">{points_label}</label>
-            <input id="points-{key}" name="points.{key}" type="number" min="0.0001"
-                   max="1000000" step="0.0001" value="{escape(points)}" {described_by}required>'''
+        score_fields = points_input
         if item.key == RECRUITMENT_INTERVIEW:
-            score_fields = interview_fields(interview_names)
-        elif item.points_per_month is not None:
+            score_fields = interview_fields(interview_names, admin=admin) + (points_input if admin else '')
+        elif item.points_per_month is not None and not admin:
             score_fields = monthly_score_fields(item)
         elif item.key in MENTORED_PAPER_KEYS:
-            score_fields = mentored_publication_fields(item.key, publications) + score_fields
+            score_fields = mentored_publication_fields(item.key, publications) + points_input
             reason_label = '申请理由及实际指导内容'
         score_fields = date_fields + score_fields
     return f'''<fieldset class="credit-basket-entry" data-credit-entry="{key}">
@@ -359,23 +367,24 @@ def editable_credit_item(record):
     return CREDIT_ITEMS_BY_KEY.get(record.item_key) or CreditItem('legacy', '', request_item_label(record), '')
 
 
+def credit_record_values(record):
+    return {
+        'points': number(record.requested_points), 'reason': record.reason,
+        'start': record.start_date or '', 'end': record.end_date or '',
+        'mentees': tuple((period.name, period.start_date, period.end_date) for period in record.mentee_periods),
+        'interview_names': record.interview_names,
+        'publications': [
+            (paper.student_name, paper.title, paper.venue, paper.direction or '')
+            if record.item_key == MENTORED_FRONTIER_PAPER else (paper.student_name, paper.title, paper.venue)
+            for paper in record.mentored_publications
+        ],
+    }
+
+
 def member_edit_content(record, draft=None):
     item = editable_credit_item(record)
-    if draft is None:
-        values = {
-            'points': number(record.requested_points), 'reason': record.reason,
-            'start': record.start_date or '', 'end': record.end_date or '',
-            'mentees': tuple((period.name, period.start_date, period.end_date) for period in record.mentee_periods),
-            'interview_names': record.interview_names,
-        }
-        if record.mentored_publications:
-            values['publications'] = [
-                (paper.student_name, paper.title, paper.venue, paper.direction or '')
-                if item.key == MENTORED_FRONTIER_PAPER else (paper.student_name, paper.title, paper.venue)
-                for paper in record.mentored_publications
-            ]
-    else:
-        values = credit_draft(draft, (item.key,)).get(item.key, {})
+    values = (credit_record_values(record) if draft is None
+              else credit_draft(draft, (item.key,)).get(item.key, {}))
     return f'''<form class="credit-form credit-basket" action="/credits/edit" method="post" data-credit-editor>
       <input type="hidden" name="request_id" value="{record.id}">
       <input type="hidden" name="revision" value="{record.revision}">
@@ -487,15 +496,12 @@ def student_history_list(student_names, record_counts):
     return '<ul class="credit-student-list">' + ''.join(links) + '</ul>'
 
 
-def review_form(record, draft, *, amend=False):
+def review_form(record, draft):
     request_id = str(record.id)
-    action = '/admin/credits/edit' if amend else '/admin/credits/review'
-    button = '保存审核结果' if amend else '确认审核'
-    default_coefficient = review_coefficient_text(record) if amend else ''
     inputs = draft if draft.get('request_id') == request_id else {}
-    coefficient = escape(inputs.get('coefficient', default_coefficient))
+    coefficient = escape(inputs.get('coefficient', ''))
     reason = escape(inputs.get('reason', record.review_reason or ''))
-    return f'''<form class="credit-form credit-review-form" action="{action}" method="post">
+    return f'''<form class="credit-form credit-review-form" action="/admin/credits/review" method="post">
           <input type="hidden" name="request_id" value="{request_id}">
           <input type="hidden" name="revision" value="{record.revision}">
           <label for="coefficient-{request_id}">审核系数</label>
@@ -504,16 +510,91 @@ def review_form(record, draft, *, amend=False):
                  spellcheck="false" aria-describedby="credit-review-guidance" value="{coefficient}" required>
           <label for="review-reason-{request_id}">审核理由（选填）</label>
           <textarea id="review-reason-{request_id}" name="reason" rows="3" maxlength="1000">{reason}</textarea>
-          <button class="logout-button credit-primary" type="submit">{button}</button>
+          <button class="logout-button credit-primary" type="submit">确认审核</button>
         </form>'''
 
 
-def admin_review_edit_content(record, draft):
+def edit_timestamp(value):
+    local = datetime.fromisoformat(value).astimezone(BEIJING)
+    return local.replace(tzinfo=None).isoformat(timespec='seconds')
+
+
+def admin_review_edit_content(record, draft, student_names=()):
     query = escape(urlencode({'member': record.member_name}))
+    original = editable_credit_item(record)
+    selected = CREDIT_ITEMS_BY_KEY.get(draft.get('item_key'), original)
+    members = sorted(set(student_names) | {record.member_name})
+    member = draft.get('member_name', record.member_name)
+    if member not in members:
+        member = record.member_name
+    member_options = ''.join(f'<option{" selected" if name == member else ""}>{escape(name)}</option>' for name in members)
+    groups = {}
+    templates = []
+    record_values = credit_record_values(record)
+    values = credit_draft(draft, (selected.key,)).get(selected.key, record_values)
+    items = (*CREDIT_ITEMS, original) if original.key == 'legacy' else CREDIT_ITEMS
+    base_values = {key: record_values[key] for key in ('points', 'reason', 'start', 'end')}
+    dates_known = bool(record.start_date or record.end_date)
+    for item in items:
+        key = escape(item.key)
+        label = escape(item.label)
+        is_selected = item.key == selected.key
+        groups.setdefault(item.group or '历史事项', []).append(
+            f'<option value="{key}"{" selected" if is_selected else ""}>{label}</option>'
+        )
+        if not is_selected:
+            original_type = item.key == original.key
+            fields = credit_item_fields(item, **(record_values if original_type else base_values), admin=True,
+                                        dates_required=dates_known or not original_type)
+            templates.append(f'<template data-admin-credit-template="{key}">{fields}</template>')
+    item_options = ''.join(f'<optgroup label="{escape(group)}">{"".join(options)}</optgroup>'
+                           for group, options in groups.items())
+    active_fields = credit_item_fields(selected, **values, admin=True,
+                                       dates_required=dates_known or selected.key != original.key)
+    submitted_at = escape(draft.get('submitted_at', edit_timestamp(record.submitted_at)))
+    reviewed_at = escape(draft.get('reviewed_at', edit_timestamp(record.reviewed_at)))
+    reviewed_by = escape(draft.get('reviewed_by', record.reviewed_by))
+    direct = draft.get('score_mode') == 'approved_points'
+    coefficient = escape(draft.get('coefficient', review_coefficient_text(record)))
+    approved = escape(draft.get('approved_points', number(record.approved_points)))
+    review_reason = escape(draft.get('reason', record.review_reason or ''))
     return f'''<p><a href="/admin/credits/history?{query}">返回学生积分记录</a></p>
-      <h2>{escape(record.member_name)}</h2>
-      <p id="credit-review-guidance" class="document-summary">审核系数可填非负数，例如 0.5 或 6/9。保存后，系统会用新系数重算实得积分，并同步到成员端。</p>
-      {request_card(record, review_form=review_form(record, draft, amend=True))}'''
+      <form class="credit-form credit-basket" action="/admin/credits/edit" method="post" data-admin-credit-editor>
+        <input type="hidden" name="request_id" value="{record.id}">
+        <input type="hidden" name="revision" value="{record.revision}">
+        <label for="credit-edit-member">申请人</label>
+        <select id="credit-edit-member" name="member_name" required>{member_options}</select>
+        <label for="credit-edit-submitted">申请时间（北京时间）</label>
+        <input id="credit-edit-submitted" name="submitted_at" type="datetime-local" step="1" value="{submitted_at}" required>
+        <label for="credit-edit-item">积分事项</label>
+        <select id="credit-edit-item" name="item_key" data-admin-credit-item required>{item_options}</select>
+        <div data-admin-credit-entry>{active_fields}</div>
+        {''.join(templates)}
+        <fieldset class="credit-basket-entry credit-entry-fields">
+          <legend>审核结果</legend>
+          <label><input type="radio" name="score_mode" value="coefficient"{'' if direct else ' checked'}> 按审核系数计算</label>
+          <div data-review-score="coefficient"{' hidden' if direct else ''}>
+            <label for="coefficient-{record.id}">审核系数</label>
+            <input id="coefficient-{record.id}" name="coefficient" type="text" pattern="{COEFFICIENT_PATTERN}"
+                   title="请输入非负数，例如 0、0.5 或 6/9" value="{coefficient}" required{' disabled' if direct else ''}>
+          </div>
+          <label><input type="radio" name="score_mode" value="approved_points"{' checked' if direct else ''}> 直接填写实得积分</label>
+          <div data-review-score="approved_points"{'' if direct else ' hidden'}>
+            <label for="credit-edit-approved">实得积分</label>
+            <input id="credit-edit-approved" name="approved_points" type="text" pattern="{COEFFICIENT_PATTERN}"
+                   title="请输入非负数，例如 0、0.5 或 6/9" value="{approved}" required{'' if direct else ' disabled'}>
+          </div>
+          <p class="credit-item-rule">当前实得积分为 {number(record.approved_points)} 分。直接填写实得积分时，系统会反算审核系数。</p>
+          <label for="review-reason-{record.id}">审核理由（选填）</label>
+          <textarea id="review-reason-{record.id}" name="reason" rows="3" maxlength="1000">{review_reason}</textarea>
+          <label for="credit-edit-reviewer">审核人</label>
+          <input id="credit-edit-reviewer" name="reviewed_by" type="text" maxlength="40" value="{reviewed_by}" required>
+          <label for="credit-edit-reviewed">审核时间（北京时间）</label>
+          <input id="credit-edit-reviewed" name="reviewed_at" type="datetime-local" step="1" value="{reviewed_at}" required>
+        </fieldset>
+        <button class="logout-button credit-primary" type="submit">保存审核结果</button>
+      </form>
+      <script src="/admin/credits/edit.js" defer></script>'''
 
 
 def admin_content(records, draft, student_names=()):
