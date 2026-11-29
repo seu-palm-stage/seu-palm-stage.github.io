@@ -1,11 +1,13 @@
 import argparse
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from decimal import Decimal
 from getpass import getpass
 from html import escape
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
+import logging
 from pathlib import Path
 import re
 import secrets
@@ -18,8 +20,9 @@ from build_lab_site import SOURCES, document_fragment
 from credit_items import CREDIT_ITEMS_BY_KEY
 from credit_pages import admin_content, admin_history, member_content, member_history
 from credit_progress import member_progress, render_progress
-from credit_requests import MAX_BATCH_ITEMS, CreditRequests
-from lab_accounts import Accounts
+from credit_requests import MAX_BATCH_ITEMS, CreditRequests, ProjectParticipationOverlap
+from lab_accounts import Accounts, RESET_PASSWORD_MAX_LENGTH, RESET_PASSWORD_MIN_LENGTH, valid_new_password
+from lab_mail import MailConfigurationError, MailDeliveryError, load_mail_sender
 from lab_sessions import SessionStore
 
 
@@ -30,12 +33,14 @@ SESSION_SECONDS = 7 * 24 * 60 * 60
 LOGIN_PAGE = '/#login'
 MAX_FORM_BYTES = 16 * 1024
 MAX_CREDIT_FORM_BYTES = 512 * 1024
+LOGGER = logging.getLogger(__name__)
 TEAM_NAME = 'Secure & Trustworthy Agents (STAGE)'
 TEAM_NAME_HTML = '<strong>S</strong>ecure &amp; <strong>T</strong>rustworthy <strong>Age</strong>nts (STAGE)'
 LOGOUT_FORM = ('<form method="post" action="/logout">'
                '<button class="logout-button" type="submit">退出登录</button>'
                '</form>').encode('utf-8')
 ADMIN_LINK = '<a class="logout-button admin-link" href="/admin">管理账号</a>'.encode('utf-8')
+CHANGE_PASSWORD_LINK = '<a class="logout-button admin-link" href="/forgot-password">修改密码</a>'
 REVIEW_LINK = '<a class="logout-button admin-link" href="/admin/credits">审核积分</a>'
 HISTORY_LINK = '<a class="logout-button admin-link" href="/credits/history">积分记录</a>'
 
@@ -69,9 +74,11 @@ def watermark_layer(watermark):
     return f'<div class="member-watermark" aria-hidden="true">{labels}</div>\n'.encode('utf-8')
 
 
-def authenticated_homepage(site, documents, role, watermark=None, credit_progress=b''):
+def authenticated_homepage(site, documents, role, watermark=None, credit_progress=b'', *, username_login=False):
     site = replace_login_section(site, b'')
     controls = ADMIN_LINK + LOGOUT_FORM if role == 'admin' else LOGOUT_FORM
+    if username_login:
+        controls = CHANGE_PASSWORD_LINK.encode('utf-8') + controls
     resources_link = '<a class="lab-nav-link" href="#lab-resources">组内资料</a>'
     credit_url, credit_label = ('/admin/credits', '审核积分') if role == 'admin' else ('/credits', '新增积分')
     if credit_progress:
@@ -102,36 +109,71 @@ def authenticated_homepage(site, documents, role, watermark=None, credit_progres
     return site.replace(b'<!-- LAB_DOCUMENTS -->', credit_progress + documents, 1)
 
 
-def login_section(notice):
+def login_section(notice, *, username_login=False):
+    label = '账号' if username_login else '姓名'
+    instructions = ('组员使用姓名拼音账号和密码登录。' if username_login
+                    else '组员使用登记的姓名和一卡通号，管理员使用姓名和管理密码。')
+    recovery = '<a href="/forgot-password">忘记密码？</a>' if username_login else ''
     return f'''<section class="login-section login-section-active wrap" id="login" aria-labelledby="login-title">
     <div class="login-context">
       <h2 id="login-title">组内登录</h2>
-      <p>组员使用登记的姓名和一卡通号，管理员使用姓名和管理密码。</p>
+      <p>{instructions}</p>
     </div>
     <form method="post" action="/login" class="login-form">
-      <label for="name">姓名</label>
-      <input id="name" name="name" autocomplete="username" maxlength="40" required>
+      <label for="name">{label}</label>
+      <input id="name" name="name" autocomplete="username" autocapitalize="none" maxlength="40" required>
       <label for="credential">密码</label>
       <input id="credential" name="credential" type="password" autocomplete="current-password" maxlength="128" required>
       <button type="submit">登录</button>
+      {recovery}
       <p class="login-notice" role="status">{escape(notice)}</p>
     </form>
   </section>'''.encode('utf-8')
 
 
-def admin_page(students):
+def password_page(title, notice, form=''):
+    message = f'<p class="credit-notice" role="status">{escape(notice)}</p>' if notice else ''
+    return f'''<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{escape(title)} · {escape(TEAM_NAME)}</title>
+  <link rel="stylesheet" href="/site.css" referrerpolicy="no-referrer">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a href="/" rel="noreferrer" class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name team-name" lang="en">{TEAM_NAME_HTML}</span></a>
+    </div>
+  </header>
+  <main class="wrap document admin-panel">
+    <header class="document-head"><h1>{escape(title)}</h1></header>
+    <div class="document-body">
+      {message}
+      {form}
+      <p><a href="{LOGIN_PAGE}" rel="noreferrer">返回登录</a></p>
+    </div>
+  </main>
+</body>
+</html>'''.encode('utf-8')
+
+
+def admin_page(students, login_details=None):
     rows = []
+    modern = login_details is not None
     for key, name, enabled, source in students:
         safe_name = escape(name)
         controls = []
-        if source in {'pending', 'manual'}:
+        if not modern and source in {'pending', 'manual'}:
             card_action = '补填' if source == 'pending' else '更换'
             controls.append(f'''<form class="admin-card-form" action="/admin/students" method="post">
               <input type="hidden" name="account" value="{key.hex()}">
               <input type="password" name="card" aria-label="{card_action}{safe_name}的一卡通号" placeholder="一卡通号" inputmode="numeric" autocomplete="off" pattern="[0-9]+" maxlength="24" required>
               <button class="logout-button" type="submit">{card_action}</button>
             </form>''')
-        if source == 'pending':
+        if not modern and source == 'pending':
             state = '待补充一卡通号'
         else:
             state = '已启用' if enabled else '已停用'
@@ -140,9 +182,18 @@ def admin_page(students):
               <input type="hidden" name="account" value="{key.hex()}">
               <button class="logout-button" type="submit" name="enabled" value="{int(not enabled)}" aria-label="{action}{safe_name}的账号">{action}</button>
             </form>''')
-        rows.append(f'<tr><th scope="row">{safe_name}</th><td>{state}</td><td>{"".join(controls)}</td></tr>')
+        extra = ''
+        if modern:
+            username, email = login_details.get(key, ('', ''))
+            extra = f'<td>{escape(username)}</td><td>{escape(email)}</td>'
+        rows.append(f'<tr><th scope="row">{safe_name}</th>{extra}<td>{state}</td><td>{"".join(controls)}</td></tr>')
     active_count = sum(enabled for _, _, enabled, _ in students)
     pending_count = sum(source == 'pending' for _, _, _, source in students)
+    summary = f'已登记 {len(students)} 位组员，{active_count} 位已启用'
+    if not modern:
+        summary += f'，{pending_count} 位待补充一卡通号'
+    extra_headers = '<th scope="col">账号</th><th scope="col">绑定邮箱</th>' if modern else ''
+    change_password = CHANGE_PASSWORD_LINK if modern else ''
     return f'''<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -155,17 +206,17 @@ def admin_page(students):
   <header class="site-header">
     <div class="wrap header-inner">
       <a href="/" class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name team-name" lang="en">{TEAM_NAME_HTML}</span></a>
-      <div class="account-controls">{REVIEW_LINK}{LOGOUT_FORM.decode('utf-8')}</div>
+      <div class="account-controls">{REVIEW_LINK}{change_password}{LOGOUT_FORM.decode('utf-8')}</div>
     </div>
   </header>
   <main class="wrap document admin-panel">
     <header class="document-head">
       <h1>组员账号管理</h1>
-      <p class="document-summary">已登记 {len(students)} 位组员，{active_count} 位已启用，{pending_count} 位待补充一卡通号。</p>
+      <p class="document-summary">{summary}。</p>
     </header>
     <div class="table-wrap" tabindex="0" role="region" aria-label="组员账号">
       <table aria-label="组员账号">
-        <thead><tr><th scope="col">姓名</th><th scope="col">登录状态</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">姓名</th>{extra_headers}<th scope="col">登录状态</th><th scope="col">操作</th></tr></thead>
         <tbody>{''.join(rows)}</tbody>
       </table>
     </div>
@@ -223,6 +274,13 @@ class LabSite:
         self.attempts = {}
         self.purge_attempts_at = 0
         self.state_lock = Lock()
+        self.mail_sender = None
+        self.mail_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='password-mail')
+        if data_dir is not None:
+            try:
+                self.mail_sender = load_mail_sender(data_dir)
+            except MailConfigurationError:
+                LOGGER.error('Password recovery mail configuration is invalid.')
 
     def __call__(self, environ, start_response):
         status, content, headers = self.dispatch(environ)
@@ -269,13 +327,15 @@ class LabSite:
 
     def homepage(self, session=None, status=HTTPStatus.OK, notice='', extra=()):
         site = (ROOT / 'index.html').read_bytes()
+        username_login = self.accounts.uses_usernames()
         if session:
             documents = editable_documents(self.data_dir) if self.data_dir is not None else None
             site = authenticated_homepage(
-                site, documents or self.documents, session.role, session.watermark, self.current_progress(session)
+                site, documents or self.documents, session.role, session.watermark, self.current_progress(session),
+                username_login=username_login,
             )
         else:
-            site = replace_login_section(site, login_section(notice))
+            site = replace_login_section(site, login_section(notice, username_login=username_login))
         return self.answer(status, site, extra=extra)
 
     def current_progress(self, session):
@@ -312,6 +372,15 @@ class LabSite:
             return self.answer(HTTPStatus.SEE_OTHER, redirect='/')
         if path in {'/login', '/admin/login'}:
             return self.answer(HTTPStatus.SEE_OTHER, redirect=LOGIN_PAGE)
+        if path in {'/forgot-password', '/reset-password'}:
+            if not self.accounts.uses_usernames():
+                return self.answer(HTTPStatus.NOT_FOUND)
+            query = environ.get('QUERY_STRING', '')
+            if path == '/forgot-password':
+                notice = '请先通过绑定邮箱设置个人密码。' if query == 'initial=1' else ''
+                return self.forgot_password_page(notice)
+            match = re.fullmatch(r'token=([A-Za-z0-9_-]{43})', query)
+            return self.reset_password_page(match[1] if match else '')
         if path not in {
             '/', '/search.js', '/admin', '/credits', '/credits/history', '/credit-items.js',
             '/admin/credits', '/admin/credits/history',
@@ -319,13 +388,16 @@ class LabSite:
             return self.answer(HTTPStatus.NOT_FOUND)
         session = self.current_session(environ)
         if path == '/':
-            return self.homepage(session)
+            notice = ('密码已更新，请使用新密码登录。'
+                      if not session and environ.get('QUERY_STRING') == 'password=reset' else '')
+            return self.homepage(session, notice=notice)
         if not session:
             return self.answer(HTTPStatus.SEE_OTHER, redirect=LOGIN_PAGE)
         if path == '/admin':
             if session.role != 'admin':
                 return self.answer(HTTPStatus.FORBIDDEN)
-            return self.answer(HTTPStatus.OK, admin_page(self.accounts.students()))
+            details = self.accounts.student_login_details() if self.accounts.uses_usernames() else None
+            return self.answer(HTTPStatus.OK, admin_page(self.accounts.students(), details))
         if path in {'/credits', '/credits/history', '/credit-items.js'}:
             if session.role != 'student':
                 return self.answer(HTTPStatus.FORBIDDEN)
@@ -355,7 +427,8 @@ class LabSite:
             with self.state_lock:
                 self.session_store.delete(self.token(environ))
             return self.answer(HTTPStatus.SEE_OTHER, redirect=LOGIN_PAGE, cookie='')
-        if path not in {'/login', '/admin/students', '/credits', '/admin/credits/review', '/admin/credits/delete'}:
+        if path not in {'/login', '/admin/students', '/credits', '/admin/credits/review', '/admin/credits/delete',
+                        '/forgot-password', '/reset-password'}:
             return self.answer(HTTPStatus.NOT_FOUND)
         is_credit_submission = path == '/credits'
         if is_credit_submission:
@@ -386,7 +459,83 @@ class LabSite:
             return self.review_credits(environ, fields)
         if path == '/admin/credits/delete':
             return self.delete_credit(environ, fields)
+        if path in {'/forgot-password', '/reset-password'}:
+            if not self.accounts.uses_usernames():
+                return self.answer(HTTPStatus.NOT_FOUND)
+            if path == '/forgot-password':
+                return self.request_password_reset(environ, fields)
+            return self.reset_password(fields)
         return self.login(environ, fields)
+
+    def forgot_password_page(self, notice='', status=HTTPStatus.OK):
+        if self.mail_sender is None:
+            content = password_page('找回或修改密码', '邮件服务尚未配置，请联系管理员。')
+        else:
+            content = password_page('找回或修改密码', notice, '''
+              <form action="/forgot-password" method="post" class="credit-form">
+                <label for="reset-username">账号</label>
+                <input id="reset-username" name="username" autocomplete="username"
+                       autocapitalize="none" maxlength="40" required>
+                <label for="reset-email">绑定邮箱</label>
+                <input id="reset-email" name="email" type="email" autocomplete="email" maxlength="254" required>
+                <button class="logout-button credit-primary" type="submit">发送重置链接</button>
+              </form>''')
+        return self.answer(status, content)
+
+    def request_password_reset(self, environ, fields):
+        if set(fields) != {'username', 'email'}:
+            return self.answer(HTTPStatus.BAD_REQUEST)
+        if self.mail_sender is None:
+            return self.forgot_password_page(status=HTTPStatus.SERVICE_UNAVAILABLE)
+        username = fields['username'].strip()[:40].lower()
+        allowed, retry_after = self.allow_login(environ.get('REMOTE_ADDR', ''), f'recovery:{username}')
+        if not allowed:
+            return self.answer(HTTPStatus.TOO_MANY_REQUESTS,
+                               password_page('找回或修改密码', '尝试次数过多，请稍后再试。'),
+                               extra=(('Retry-After', str(retry_after)),))
+        recipient = self.accounts.request_password_reset(fields['username'], fields['email'])
+        if recipient:
+            self.mail_executor.submit(self.send_reset_link, *recipient)
+        return self.forgot_password_page('如果账号和绑定邮箱匹配，重置链接会发送至该邮箱。请检查收件箱和垃圾邮件。')
+
+    def send_reset_link(self, email, token):
+        url = f'{self.origin}/reset-password?{urlencode({"token": token})}'
+        try:
+            self.mail_sender(email, url)
+        except MailDeliveryError:
+            self.accounts.cancel_password_reset(token)
+            LOGGER.warning('Password recovery delivery failed.')
+
+    def reset_password_page(self, token, notice='', status=HTTPStatus.OK):
+        if not self.accounts.reset_token_valid(token):
+            return self.answer(HTTPStatus.BAD_REQUEST,
+                               password_page('重置密码', '链接无效或已过期。',
+                                             '<p><a href="/forgot-password">重新申请重置链接</a></p>'))
+        form = f'''
+            <form action="/reset-password" method="post" class="credit-form">
+              <input name="token" type="hidden" value="{escape(token)}">
+              <label for="new-password">新密码（至少 {RESET_PASSWORD_MIN_LENGTH} 个字符）</label>
+              <input id="new-password" name="password" type="password" autocomplete="new-password"
+                     minlength="{RESET_PASSWORD_MIN_LENGTH}" maxlength="{RESET_PASSWORD_MAX_LENGTH}" required>
+              <label for="confirm-password">确认新密码</label>
+              <input id="confirm-password" name="confirm" type="password" autocomplete="new-password"
+                     minlength="{RESET_PASSWORD_MIN_LENGTH}" maxlength="{RESET_PASSWORD_MAX_LENGTH}" required>
+              <button class="logout-button credit-primary" type="submit">保存新密码</button>
+            </form>'''
+        return self.answer(status, password_page('重置密码', notice, form))
+
+    def reset_password(self, fields):
+        if set(fields) != {'token', 'password', 'confirm'}:
+            return self.answer(HTTPStatus.BAD_REQUEST)
+        token = fields['token']
+        password = fields['password']
+        if password != fields['confirm'] or not valid_new_password(password):
+            notice = (f'请两次输入相同的新密码，长度为 {RESET_PASSWORD_MIN_LENGTH}–{RESET_PASSWORD_MAX_LENGTH} 个字符，'
+                      '且不能使用统一初始密码。')
+            return self.reset_password_page(token, notice, HTTPStatus.UNPROCESSABLE_ENTITY)
+        if not self.accounts.reset_password(token, password):
+            return self.reset_password_page(token)
+        return self.answer(HTTPStatus.SEE_OTHER, redirect='/?password=reset#login', cookie='')
 
     def show_member_credits(self, session, notice='', draft=None, status=HTTPStatus.OK):
         records = self.credit_requests.for_member(session.name)
@@ -454,6 +603,8 @@ class LabSite:
                 if fields.keys() not in (expected, previous):
                     raise ValueError('Incomplete or unexpected credit application fields.')
                 self.credit_requests.submit_batch(session.name, entries, fields['request_token'])
+        except ProjectParticipationOverlap as error:
+            return self.show_member_credits(session, str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         except ValueError:
             notice = '请为每项填写正数积分（最多四位小数）和理由，并选择有效的开始和结束日期。结束日期不能早于开始日期。'
             return self.show_member_credits(session, notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
@@ -472,6 +623,8 @@ class LabSite:
             reviewed = self.credit_requests.review(
                 int(fields['request_id']), fields['coefficient'], fields.get('reason', ''), session.name
             )
+        except ProjectParticipationOverlap as error:
+            return self.show_admin_credits(str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         except ValueError:
             notice = '审核系数须为 0 或正数。审核理由选填，最多 1000 字。'
             return self.show_admin_credits(notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
@@ -554,15 +707,31 @@ class LabSite:
         return True, 0
 
     def login(self, environ, fields):
+        if set(fields) != {'name', 'credential'}:
+            return self.answer(HTTPStatus.BAD_REQUEST)
         name = fields.get('name', '').strip()
         credential = fields.get('credential', '')
-        allowed, retry_after = self.allow_login(environ.get('REMOTE_ADDR', ''), name[:40])
+        username_login = self.accounts.uses_usernames()
+        limit_name = name[:40].lower() if username_login else name[:40]
+        allowed, retry_after = self.allow_login(environ.get('REMOTE_ADDR', ''), limit_name)
         if not allowed:
             return self.homepage(
                 status=HTTPStatus.TOO_MANY_REQUESTS,
                 notice='尝试次数过多，请稍后再试。',
                 extra=(('Retry-After', str(retry_after)),),
             )
+
+        if username_login:
+            login = self.accounts.verify_login(name, credential)
+            if login is None:
+                return self.homepage(status=HTTPStatus.UNAUTHORIZED, notice='账号或密码不匹配。')
+            if login.initial_default:
+                return self.answer(HTTPStatus.SEE_OTHER, redirect='/forgot-password?initial=1')
+            watermark = login.name if login.role == 'student' else None
+            if watermark and login.card_tail:
+                watermark += f' · 一卡通尾号 {login.card_tail}'
+            return self.start_login_session(environ, login.role, login.student_key, login.name,
+                                            watermark, login.admin_salt)
 
         role = None
         student_key = None
@@ -576,14 +745,32 @@ class LabSite:
             elif re.fullmatch(r'[0-9]{1,24}', card_number):
                 student_key = self.accounts.student_key(name, card_number)
 
+        if student_key is not None and self.accounts.student_enabled(student_key):
+            role = 'student'
+            watermark = name
+            if len(card_number) >= 7:
+                watermark += f' · 一卡通尾号 {card_number[-2:]}'
+        if role is None:
+            member = next(((enabled, source) for _, member_name, enabled, source in self.accounts.students()
+                           if member_name == name), None)
+            member_state = ('unknown' if member is None else 'pending' if member[1] == 'pending'
+                            else 'enabled' if member[0] else 'disabled')
+            credential_format = ('ascii_digits' if re.fullmatch(r'[0-9]{1,24}', card_number)
+                                 else 'non_ascii_digits' if card_number.isdecimal() else 'other')
+            LOGGER.warning(
+                'Login rejected: member_state=%s name_chars=%d credential_chars=%d '
+                'credential_format=%s name_backticks=%s credential_backticks=%s '
+                'name_invisible=%s credential_invisible=%s',
+                member_state, len(name), len(credential), credential_format,
+                '`' in name, '`' in credential,
+                any(char in name for char in '\u200b\u200c\u200d\ufeff'),
+                any(char in credential for char in '\u200b\u200c\u200d\ufeff'),
+            )
+            return self.homepage(status=HTTPStatus.UNAUTHORIZED, notice='姓名或登录凭据不匹配。')
+        return self.start_login_session(environ, role, student_key, name, watermark, admin_salt)
+
+    def start_login_session(self, environ, role, student_key, name, watermark, admin_salt):
         with self.state_lock:
-            if student_key is not None and self.accounts.student_enabled(student_key):
-                role = 'student'
-                watermark = name
-                if len(card_number) >= 7:
-                    watermark += f' · 一卡通尾号 {card_number[-2:]}'
-            if role is None:
-                return self.homepage(status=HTTPStatus.UNAUTHORIZED, notice='姓名或登录凭据不匹配。')
             self.session_store.delete(self.token(environ))
             token = secrets.token_urlsafe(32)
             session = self.session_store.create(

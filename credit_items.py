@@ -7,9 +7,13 @@ class CreditItem:
     group: str
     label: str
     rule: str
+    participation_mode: str | None = None
 
 
 PROJECTS = '组内项目参与'
+CAMPUS_ONLINE = '校内或线上'
+OFFLINE = '线下'
+PROJECT_PARTICIPATION_LIMIT = '同一成员在服务日期重叠时，最多计一项线下项目参与积分和一项校内或线上项目参与积分。'
 RESOURCES = '公共资源维护'
 MENTORING = '新人培训'
 ACADEMIC = '学术活动'
@@ -23,16 +27,17 @@ OUTREACH_RATE = '2–5 分/项'
 
 # 对应课题组管理细则的各类服务评分细则及服务范围总览。
 CREDIT_ITEMS = (
-    CreditItem('engineering-campus-online', PROJECTS, '工程项目 · 校内或线上', '6 分/有效参与月'),
-    CreditItem('engineering-city-offsite', PROJECTS, '工程项目 · 同城校外线下', '8 分/有效参与月'),
-    CreditItem('engineering-away', PROJECTS, '工程项目 · 异地线下', '10 分/有效参与月'),
-    CreditItem('mixed-campus-online', PROJECTS, '混合项目 · 校内或线上', '4 分/有效参与月'),
-    CreditItem('mixed-city-offsite', PROJECTS, '混合项目 · 同城校外线下', '6 分/有效参与月'),
-    CreditItem('mixed-away', PROJECTS, '混合项目 · 异地线下', '8 分/有效参与月'),
-    CreditItem('academic-campus-online', PROJECTS, '学术项目 · 校内或线上', '2 分/有效参与月'),
-    CreditItem('academic-city-offsite', PROJECTS, '学术项目 · 同城校外线下', '4 分/有效参与月'),
-    CreditItem('academic-away', PROJECTS, '学术项目 · 异地线下', '6 分/有效参与月'),
-    CreditItem('academic-strategy-submission', PROJECTS, '校内或线上学术项目 · 战略方向年度投稿', '符合条件计 10 个有效参与月'),
+    CreditItem('engineering-campus-online', PROJECTS, '工程项目 · 校内或线上', '6 分/有效参与月', CAMPUS_ONLINE),
+    CreditItem('engineering-city-offsite', PROJECTS, '工程项目 · 同城校外线下', '8 分/有效参与月', OFFLINE),
+    CreditItem('engineering-away', PROJECTS, '工程项目 · 异地线下', '10 分/有效参与月', OFFLINE),
+    CreditItem('mixed-campus-online', PROJECTS, '混合项目 · 校内或线上', '4 分/有效参与月', CAMPUS_ONLINE),
+    CreditItem('mixed-city-offsite', PROJECTS, '混合项目 · 同城校外线下', '6 分/有效参与月', OFFLINE),
+    CreditItem('mixed-away', PROJECTS, '混合项目 · 异地线下', '8 分/有效参与月', OFFLINE),
+    CreditItem('academic-campus-online', PROJECTS, '学术项目 · 校内或线上', '2 分/有效参与月', CAMPUS_ONLINE),
+    CreditItem('academic-city-offsite', PROJECTS, '学术项目 · 同城校外线下', '4 分/有效参与月', OFFLINE),
+    CreditItem('academic-away', PROJECTS, '学术项目 · 异地线下', '6 分/有效参与月', OFFLINE),
+    CreditItem('academic-strategy-submission', PROJECTS, '校内或线上学术项目 · 战略方向年度投稿',
+               '符合条件计 10 个有效参与月', CAMPUS_ONLINE),
     CreditItem('academic-strategy-publication', PROJECTS, '校内或线上学术项目 · 战略方向论文发表', '符合条件另加 10 分'),
     CreditItem('mixed-publication', PROJECTS, '线上混合项目 · 论文满足项目指标或结题', '符合条件另加 20 分'),
     CreditItem('engineering-delivery', PROJECTS, '线上工程项目 · 成果满足项目指标或结题', '符合条件另加 30 分'),

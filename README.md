@@ -1,6 +1,6 @@
 # Secure & Trustworthy Agents (STAGE)
 
-GitHub Pages 发布公开首页。组内资料由 Python 服务提供，服务端核验身份后才返回正文。组员和管理员使用同一个「组内登录」表单。组员填登记姓名和一卡通号，管理员填配置的姓名和管理密码。
+GitHub Pages 发布公开首页。组内资料由 Python 服务提供，服务端核验身份后才返回正文。线上组员和管理员使用同一个「组内登录」表单，填写各自的账号和密码。
 
 在组内登录域名上，会话从登录起保留 7 天，并可跨服务重启继续使用。主动退出、停用组员账号或更换对应登录凭据会结束相关会话。
 
@@ -37,6 +37,8 @@ python preview_server.py
 ## 在线部署
 
 在成员可访问的服务器上放置网站代码及私有数据库，使用专用 HTTPS 域名和反向代理。先在该服务器导入文档并配置管理员，或迁移已有数据库。然后用下面的命令启动服务。
+
+启用账号登录后，邮件重置功能读取私有数据目录中的 `smtp.json`。配置包含 `host`、`port`、`sender`、`tls`（`ssl` 或 `starttls`）以及发信服务所需的 `username` 和 `password`。将配置文件设为仅服务账号可读，保存后重启服务。
 
 ```powershell
 python -m pip install -r requirements.txt

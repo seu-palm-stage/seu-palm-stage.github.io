@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from urllib.parse import urlencode
 
-from credit_items import CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY
+from credit_items import CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, PROJECT_PARTICIPATION_LIMIT
 from credit_requests import COEFFICIENT_PATTERN, sum_points
 
 
@@ -206,6 +206,7 @@ def member_content(records, token, draft):
         <a href="#credit-basket" data-credit-basket-link{' hidden' if not selected else ''}>已选 <span data-credit-count>{len(selected)}</span> 项</a>
       </div>
       <p class="document-summary">按<a href="/#service-standards" target="_blank" rel="noopener">公共服务计分标准</a>逐项填写服务日期、积分和理由。</p>
+      <p class="document-summary">{PROJECT_PARTICIPATION_LIMIT}</p>
       <noscript><p class="document-summary">启用 JavaScript 后可从列表添加或移除事项。</p></noscript>
       <p class="credit-picker-feedback" role="status" data-credit-feedback></p>
       <div class="credit-workspace">

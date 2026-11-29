@@ -7,6 +7,8 @@ from itertools import groupby
 import re
 import sqlite3
 
+from credit_items import CREDIT_ITEMS_BY_KEY
+
 
 MAX_BATCH_ITEMS = 42
 _MAX_COEFFICIENT_CHARS = 16 * 1024
@@ -75,6 +77,32 @@ class CreditRequest:
         if self.coefficient is None:
             return None
         return _product_points(self.requested_points, self.coefficient)
+
+
+class ProjectParticipationOverlap(ValueError):
+    """A member already has a project participation request in the same mode and date range."""
+
+
+def _check_project_overlap(db, member_name, item_key, start_date, end_date, *, include_pending=True):
+    item = CREDIT_ITEMS_BY_KEY.get(item_key)
+    if item is None or item.participation_mode is None or start_date is None or end_date is None:
+        return
+    overlapping = db.execute('''
+        SELECT item_key, start_date, end_date, coefficient_text
+        FROM credit_requests
+        WHERE member_name = ? AND deleted_at IS NULL AND start_date <= ? AND end_date >= ?
+        ORDER BY start_date, id
+    ''', (member_name, end_date, start_date))
+    for row in overlapping:
+        other = CREDIT_ITEMS_BY_KEY.get(row['item_key'])
+        if other is None or other.participation_mode != item.participation_mode:
+            continue
+        coefficient = row['coefficient_text']
+        if (coefficient is None and include_pending) or (coefficient is not None and Decimal(coefficient) > 0):
+            raise ProjectParticipationOverlap(
+                f'服务日期与项目「{other.label}」重叠'
+                f'（{row["start_date"]} 至 {row["end_date"]}）。同一时段每类项目参与积分最多计一项。'
+            )
 
 
 def _product_points(points, coefficient):
@@ -281,23 +309,22 @@ class CreditRequests:
                 (member_name, request_token),
             ).fetchone():
                 raise ValueError('Request token is already associated with a different submission.')
-            if start_date is not None:
+            query = (f'SELECT {_REQUEST_COLUMNS}, deleted_at FROM credit_requests '
+                     'WHERE member_name = ? AND request_token = ?')
+            row = db.execute(query, (member_name, request_token)).fetchone()
+            if row is None:
+                if start_date is None:
+                    raise ValueError('Both activity dates are required.')
+                _check_project_overlap(db, member_name, item_key, start_date, end_date)
                 db.execute('''
                     INSERT INTO credit_requests (
                         member_name, requested_units, reason, request_token, submitted_at,
                         item_key, item_label, start_date, end_date
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (member_name, request_token) DO NOTHING
                 ''', (member_name, units, reason, request_token, _utc_timestamp(),
                       item_key, item_label, start_date, end_date))
-            row = db.execute(
-                f'SELECT {_REQUEST_COLUMNS}, deleted_at FROM credit_requests '
-                'WHERE member_name = ? AND request_token = ?',
-                (member_name, request_token),
-            ).fetchone()
-            if row is None:
-                raise ValueError('Both activity dates are required.')
+                row = db.execute(query, (member_name, request_token)).fetchone()
             previous = (row['requested_units'], row['reason'], row['item_key'], row['start_date'], row['end_date'])
             if previous != (units, reason, item_key, start_date, end_date):
                 raise ValueError('Request token is already associated with a different submission.')
@@ -358,18 +385,17 @@ class CreditRequests:
             if any(start_date is None for _, _, _, start_date, _ in prepared.values()):
                 raise ValueError('Both activity dates are required for each credit item.')
             submitted_at = _utc_timestamp()
-            db.executemany('''
-                INSERT INTO credit_requests (
-                    member_name, requested_units, reason, request_token, submitted_at,
-                    item_key, item_label, batch_token, start_date, end_date
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (
+            for item_key, (units, reason, label, start_date, end_date) in prepared.items():
+                _check_project_overlap(db, member_name, item_key, start_date, end_date)
                 # A period keeps internal row tokens distinct from submitter-supplied tokens.
-                (member_name, units, reason, f'{request_token}.{item_key}', submitted_at,
-                 item_key, label, request_token, start_date, end_date)
-                for item_key, (units, reason, label, start_date, end_date) in prepared.items()
-            ))
+                db.execute('''
+                    INSERT INTO credit_requests (
+                        member_name, requested_units, reason, request_token, submitted_at,
+                        item_key, item_label, batch_token, start_date, end_date
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (member_name, units, reason, f'{request_token}.{item_key}', submitted_at,
+                      item_key, label, request_token, start_date, end_date))
             rows = db.execute(query, (member_name, request_token))
             return [_credit_request(row) for row in rows]
 
@@ -402,6 +428,15 @@ class CreditRequests:
         reviewer_name = _required_text(reviewer_name, 'Reviewer name', 40)
 
         with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            pending = db.execute('''
+                SELECT member_name, item_key, start_date, end_date FROM credit_requests
+                WHERE id = ? AND coefficient_text IS NULL AND deleted_at IS NULL
+            ''', (request_id,)).fetchone()
+            if pending is None:
+                return None
+            if Decimal(coefficient) > 0:
+                _check_project_overlap(db, *pending, include_pending=False)
             update = db.execute('''
                 UPDATE credit_requests
                 SET coefficient_text = ?, review_reason = ?, reviewed_by = ?, reviewed_at = ?
