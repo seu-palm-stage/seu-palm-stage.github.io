@@ -126,7 +126,43 @@
     connectRows(form, 'interview', connectName, updateScores);
   }
 
+  function connectProjectScore(entry, score) {
+    const start = entry.querySelector('[data-credit-start]');
+    const end = entry.querySelector('[data-credit-end]');
+    const total = score.querySelector('[data-project-total]');
+    const note = score.querySelector('[data-project-note]');
+    const rate = Number(score.dataset.projectRate);
+    const requiredMonths = Number(score.dataset.projectRequiredMonths || 0);
+
+    function updateScore() {
+      end.setCustomValidity('');
+      note.hidden = true;
+      if (!start.value || !end.value || !start.validity.valid || !end.validity.valid) {
+        total.value = '—';
+        return;
+      }
+
+      const months = completeMonths(start.value, end.value);
+      const invalidDuration = requiredMonths ? months !== requiredMonths : months === 0;
+      const points = requiredMonths && invalidDuration ? '—' : `${months * rate} 分`;
+      total.value = `${months} 个月 · ${points}`;
+      if (invalidDuration) {
+        note.hidden = false;
+        end.setCustomValidity(note.textContent.trim());
+      }
+    }
+
+    connectDates(entry, updateScore);
+    updateScore();
+  }
+
   function connectEntry(entry) {
+    const project = entry.querySelector('[data-project-score]');
+    if (project) {
+      connectProjectScore(entry, project);
+      return;
+    }
+
     const mentees = entry.querySelector('[data-mentee-form]');
     if (mentees) {
       connectMentees(mentees);

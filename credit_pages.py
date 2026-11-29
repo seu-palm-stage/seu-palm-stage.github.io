@@ -5,7 +5,7 @@ from itertools import zip_longest
 from urllib.parse import urlencode
 
 from credit_items import (
-    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, MENTORED_PAPER, MENTOR_MONTHLY, PAPER_PUBLICATION, PROJECTS,
+    CREDIT_ITEMS, CREDIT_ITEMS_BY_KEY, CreditItem, MENTORED_PAPER, MENTOR_MONTHLY, PAPER_PUBLICATION, PROJECTS,
     PROJECT_PARTICIPATION_DURATION, PROJECT_PARTICIPATION_LIMIT, RECRUITMENT_INTERVIEW,
 )
 from credit_requests import (
@@ -73,6 +73,22 @@ def request_delete(record, *, member=None):
         <button class="logout-button credit-delete-confirm" type="submit">确认删除</button>
       </form>
     </details>'''
+
+
+def member_request_actions(record):
+    if not record.pending:
+        return ''
+    return f'''<div class="credit-delete">
+      <a href="/credits/edit?id={record.id}">编辑申请</a>
+      <details>
+        <summary>撤回申请</summary>
+        <form action="/credits/withdraw" method="post">
+          <input type="hidden" name="request_id" value="{record.id}">
+          <p>确认撤回这条待审核申请？</p>
+          <button class="logout-button credit-delete-confirm" type="submit">确认撤回</button>
+        </form>
+      </details>
+    </div>'''
 
 
 def request_item_label(record):
@@ -185,6 +201,20 @@ def mentored_publication_fields(publication):
                                                            MENTORED_PUBLICATION_LENGTHS, publication))
 
 
+def project_score_fields(item):
+    key = escape(item.key)
+    required = ''
+    notice = '所选日期不足 1 个完整月，申请积分为 0 分。'
+    if item.required_months is not None:
+        required = f' data-project-required-months="{item.required_months}"'
+        notice = f'此项起止日期向下取整后须为 {item.required_months} 个完整月。'
+    return f'''<div class="credit-entry-fields" data-project-score data-project-rate="{item.points_per_month}"{required}>
+            <div><label for="project-points-{key}">申请积分</label>
+              <output id="project-points-{key}" for="start-{key} end-{key}" data-project-total>—</output></div>
+            <p class="credit-notice" data-project-note hidden>{notice}</p>
+          </div>'''
+
+
 def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=(), interview_names=(),
                        mentored_publication=('', '', '')):
     key = escape(item.key)
@@ -202,17 +232,18 @@ def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=
         score_fields = mentoring_fields(mentees)
         reason_label = '申请理由及指导内容'
     else:
+        date_limits = 'min="0001-01-01" max="9999-12-31" ' if item.points_per_month is not None else ''
         date_fields = f'''{date_notice}
             <div class="credit-entry-dates">
               <div>
                 <label for="start-{key}">开始日期</label>
                 <input id="start-{key}" name="start.{key}" type="date" value="{escape(start)}"
-                       {date_description}data-credit-start required>
+                       {date_limits}{date_description}data-credit-start required>
               </div>
               <div>
                 <label for="end-{key}">结束日期</label>
                 <input id="end-{key}" name="end.{key}" type="date" value="{escape(end)}"
-                       {date_description}data-credit-end required>
+                       {date_limits}{date_description}data-credit-end required>
               </div>
             </div>'''
         score_fields = f'''
@@ -221,6 +252,8 @@ def credit_item_fields(item, points='', reason='', *, start='', end='', mentees=
                    max="1000000" step="0.0001" value="{escape(points)}" {described_by}required>'''
         if item.key == RECRUITMENT_INTERVIEW:
             score_fields = interview_fields(interview_names)
+        elif item.points_per_month is not None:
+            score_fields = project_score_fields(item)
         elif item.key == MENTORED_PAPER:
             score_fields = mentored_publication_fields(mentored_publication) + score_fields
             reason_label = '申请理由及实际指导内容'
@@ -255,14 +288,14 @@ def credit_catalog():
         </details>''' for group, choices in groups.items())
 
 
-def credit_draft(draft):
+def credit_draft(draft, item_keys=CREDIT_ITEMS_BY_KEY):
     items = {}
     for field, value in draft.items():
         kind, _, key = field.partition('.')
-        if kind in {'start', 'end', 'points', 'reason'} and key in CREDIT_ITEMS_BY_KEY:
+        if kind in {'start', 'end', 'points', 'reason'} and key in item_keys:
             items.setdefault(key, {})[kind] = value
     legacy = draft.get('item_key')
-    if legacy in CREDIT_ITEMS_BY_KEY and legacy not in items:
+    if legacy in item_keys and legacy not in items:
         items[legacy] = {
             'start': draft.get('start_date', ''), 'end': draft.get('end_date', ''),
             'points': draft.get('requested_points', ''), 'reason': draft.get('reason', ''),
@@ -279,24 +312,55 @@ def credit_draft(draft):
     return items
 
 
+def editable_credit_item(record):
+    return CREDIT_ITEMS_BY_KEY.get(record.item_key) or CreditItem('legacy', '', request_item_label(record), '')
+
+
+def member_edit_content(record, draft=None):
+    item = editable_credit_item(record)
+    if draft is None:
+        values = {
+            'points': number(record.requested_points), 'reason': record.reason,
+            'start': record.start_date or '', 'end': record.end_date or '',
+            'mentees': tuple((period.name, period.start_date, period.end_date) for period in record.mentee_periods),
+            'interview_names': record.interview_names,
+        }
+        if record.mentored_publication is not None:
+            publication = record.mentored_publication
+            values['mentored_publication'] = (publication.student_name, publication.title, publication.venue)
+    else:
+        values = credit_draft(draft, (item.key,)).get(item.key, {})
+    return f'''<form class="credit-form credit-basket" action="/credits/edit" method="post" data-credit-editor>
+      <input type="hidden" name="request_id" value="{record.id}">
+      <input type="hidden" name="revision" value="{record.revision}">
+      {credit_item_fields(item, **values)}
+      <button class="logout-button credit-primary" type="submit">保存修改</button>
+      <a href="/credits/history">取消并返回积分记录</a>
+    </form>
+    <script src="/credit-items.js" defer></script>'''
+
+
 def history_row(record, approved_points, member):
     actual = '—' if approved_points is None else f'{number(approved_points)} 分'
-    deletion = request_delete(record, member=member) if member is not None else ''
+    actions = request_delete(record, member=member) if member is not None else member_request_actions(record)
+    status = '已撤回' if record.withdrawn_at else request_status(approved_points)
+    withdrawal = f'<dt>撤回时间</dt><dd>{time_tag(record.withdrawn_at)}</dd>' if record.withdrawn_at else ''
     return f'''<tr>
       <th scope="row">{escape(request_item_label(record))}</th>
       <td>{service_date_range(record.start_date, record.end_date)}</td>
       <td>{time_tag(record.submitted_at)}</td>
       <td class="credit-reason">{number(record.requested_points)} 分</td>
       <td class="credit-reason">{actual}</td>
-      <td>{request_status(approved_points)}</td>
+      <td>{status}</td>
       <td><details>
         <summary>查看详情</summary>
         <dl class="credit-record">
           {request_item_details(record)}
           <dt>申请理由</dt><dd class="credit-reason">{escape(record.reason)}</dd>
           {review_details(record)}
+          {withdrawal}
         </dl>
-      </details>{deletion}</td>
+      </details>{actions}</td>
     </tr>'''
 
 
@@ -305,8 +369,7 @@ def request_history(records, heading, *, member=None):
     total = sum_points(points for _, points in requests if points is not None)
     history = '<p class="document-summary">暂无申请记录。</p>'
     if requests:
-        detail_label = '说明' if member is None else '说明与操作'
-        columns = ('积分事项', '服务日期', '申请时间', '申请积分', '实得积分', '状态', detail_label)
+        columns = ('积分事项', '服务日期', '申请时间', '申请积分', '实得积分', '状态', '说明与操作')
         headings = ''.join(f'<th scope="col">{column}</th>' for column in columns)
         rows = ''.join(history_row(record, points, member) for record, points in requests)
         history = f'''<div class="table-wrap credit-history-table" role="region" aria-labelledby="credit-history" tabindex="0">
@@ -380,12 +443,13 @@ def admin_content(records, draft, student_names=()):
     record_counts = Counter()
     for record in records:
         record_counts[record.member_name] += 1
-        if record.coefficient is not None:
+        if not record.pending:
             continue
         request_id = str(record.id)
         inputs = draft if draft.get('request_id') == request_id else {}
         form = f'''<form class="credit-form credit-review-form" action="/admin/credits/review" method="post">
           <input type="hidden" name="request_id" value="{request_id}">
+          <input type="hidden" name="revision" value="{record.revision}">
           <label for="coefficient-{request_id}">审核系数</label>
           <input id="coefficient-{request_id}" name="coefficient" type="text" inputmode="decimal" autocomplete="off"
                  pattern="{COEFFICIENT_PATTERN}" title="请输入 0 或正数"

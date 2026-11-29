@@ -9,6 +9,8 @@ class CreditItem:
     rule: str
     participation_mode: str | None = None
     date_notice: str = ''
+    points_per_month: int | None = None
+    required_months: int | None = None
 
 
 PROJECTS = '组内项目参与'
@@ -17,8 +19,8 @@ PAPER_PUBLICATION_ANCHOR = 'paper-publication-credits'
 CAMPUS_ONLINE = '校内或线上'
 OFFLINE = '线下'
 PROJECT_PARTICIPATION_LIMIT = '同一成员在服务日期重叠时，最多计一项线下项目参与积分和一项校内或线上项目参与积分。'
-PROJECT_PARTICIPATION_DURATION = ('完整参与整月计 1 个有效参与月，不足整月按实际参与时间计算。'
-                                  '集中投入远超正常月度工作量时，可按细则折算多个有效参与月。')
+PROJECT_PARTICIPATION_DURATION = ('按月计分的项目参与事项按起止日期自动计算完整月数，起止当天均计入。'
+                                  '不足一个月的部分舍去，申请积分为完整月数乘以月度标准。')
 RESOURCES = '公共资源维护'
 MENTORING = '新人培训'
 MENTOR_MONTHLY = 'mentor-monthly'
@@ -33,43 +35,39 @@ RESOURCE_RATE = '每人参考基础分 2 分/月。请填写分工、服务月�
 OPERATIONS_RATE = '每人参考基础分 4 分/月。请填写轮值月份、分工和实际服务内容。'
 OUTREACH_RATE = '2–5 分/项。请填写完成的事项、成果和申请分值依据。'
 CAMPUS_PROJECT_RULE = '请填写组内项目、实际工作量和交付成果。'
-OFFSITE_PROJECT_RULE = '须关联组内项目。请填写项目名称、参与内容和有效参与月。'
+OFFSITE_PROJECT_RULE = '须关联组内项目。请填写项目名称和参与内容。'
 OFFSITE_ACADEMIC_RULE = '校外实习期间申报时，须关联组内具体项目并围绕该项目研究，自由投稿不计分。'
 CAMPUS_ACADEMIC_RULE = '原则上面向校内成员，主要按论文投稿或发表成果评价。' + OFFSITE_ACADEMIC_RULE
 ANNUAL_SUBMISSION_OVERLAP_NOTICE = '起止日期当天均计入。计分后，与该时段重叠的其他校内或线上项目参与积分不能再叠加。'
 RECOMMENDED_INTERNSHIP_RULE = '适用于导师推荐但不关联组内项目的线下实习。请填写实习单位、地点和导师推荐情况。'
 
+
+def monthly_project(key, label, points, rule, mode, *, date_notice='', required_months=None):
+    return CreditItem(key, PROJECTS, label, f'{points} 分/月。{rule}', mode,
+                      date_notice=date_notice, points_per_month=points, required_months=required_months)
+
+
 # 对应课题组管理细则的各类服务评分细则及服务范围总览。
 CREDIT_ITEMS = (
-    CreditItem('engineering-campus-online', PROJECTS, '工程项目 · 校内或线上',
-               f'6 分/有效参与月。{CAMPUS_PROJECT_RULE}', CAMPUS_ONLINE),
-    CreditItem('engineering-city-offsite', PROJECTS, '工程项目 · 同城校外线下',
-               f'8 分/有效参与月。{OFFSITE_PROJECT_RULE}', OFFLINE),
-    CreditItem('engineering-away', PROJECTS, '工程项目 · 异地线下',
-               f'10 分/有效参与月。{OFFSITE_PROJECT_RULE}', OFFLINE),
-    CreditItem('mixed-campus-online', PROJECTS, '混合项目 · 校内或线上',
-               f'4 分/有效参与月。{CAMPUS_PROJECT_RULE}', CAMPUS_ONLINE),
-    CreditItem('mixed-city-offsite', PROJECTS, '混合项目 · 同城校外线下',
-               f'6 分/有效参与月。{OFFSITE_PROJECT_RULE}', OFFLINE),
-    CreditItem('mixed-away', PROJECTS, '混合项目 · 异地线下',
-               f'8 分/有效参与月。{OFFSITE_PROJECT_RULE}', OFFLINE),
-    CreditItem('academic-campus-online', PROJECTS, '学术项目 · 校内或线上',
-               f'2 分/有效参与月。{CAMPUS_ACADEMIC_RULE}', CAMPUS_ONLINE,
-               date_notice=('若按年度投稿折算 10 个有效参与月，请改选「战略方向年度投稿折算」，并仔细填写对应的开始和结束日期。'
-                            + ANNUAL_SUBMISSION_OVERLAP_NOTICE)),
-    CreditItem('academic-city-offsite', PROJECTS, '学术项目 · 同城校外线下',
-               f'4 分/有效参与月。{OFFSITE_PROJECT_RULE}', OFFLINE),
-    CreditItem('academic-away', PROJECTS, '学术项目 · 异地线下',
-               f'6 分/有效参与月。{OFFSITE_PROJECT_RULE}', OFFLINE),
-    CreditItem('recommended-internship-city', PROJECTS, '导师推荐线下实习 · 同城',
-               f'2 分/月。{RECOMMENDED_INTERNSHIP_RULE}', OFFLINE),
-    CreditItem('recommended-internship-away', PROJECTS, '导师推荐线下实习 · 异地',
-               f'4 分/月。{RECOMMENDED_INTERNSHIP_RULE}', OFFLINE),
-    CreditItem('academic-strategy-submission', PROJECTS, '校内或线上学术项目 · 战略方向年度投稿折算',
-               '原则上适用于校内成员。每年投稿至少 1 篇属于课题组主要战略发展方向的 CCF-A 类或同等认可度论文，'
-               '可计入 10 个有效参与月，按该类学术项目的月度标准申报。'
-               f'{OFFSITE_ACADEMIC_RULE}请填写论文题目、投稿信息及所关联的组内项目（如适用）。', CAMPUS_ONLINE,
-               date_notice='请仔细填写开始和结束日期，明确本次折算的 10 个有效参与月。' + ANNUAL_SUBMISSION_OVERLAP_NOTICE),
+    monthly_project('engineering-campus-online', '工程项目 · 校内或线上', 6, CAMPUS_PROJECT_RULE, CAMPUS_ONLINE),
+    monthly_project('engineering-city-offsite', '工程项目 · 同城校外线下', 8, OFFSITE_PROJECT_RULE, OFFLINE),
+    monthly_project('engineering-away', '工程项目 · 异地线下', 10, OFFSITE_PROJECT_RULE, OFFLINE),
+    monthly_project('mixed-campus-online', '混合项目 · 校内或线上', 4, CAMPUS_PROJECT_RULE, CAMPUS_ONLINE),
+    monthly_project('mixed-city-offsite', '混合项目 · 同城校外线下', 6, OFFSITE_PROJECT_RULE, OFFLINE),
+    monthly_project('mixed-away', '混合项目 · 异地线下', 8, OFFSITE_PROJECT_RULE, OFFLINE),
+    monthly_project('academic-campus-online', '学术项目 · 校内或线上', 2, CAMPUS_ACADEMIC_RULE, CAMPUS_ONLINE,
+                    date_notice=('若按年度投稿折算 10 个有效参与月，请改选「战略方向年度投稿折算」，并仔细填写对应的开始和结束日期。'
+                                 + ANNUAL_SUBMISSION_OVERLAP_NOTICE)),
+    monthly_project('academic-city-offsite', '学术项目 · 同城校外线下', 4, OFFSITE_PROJECT_RULE, OFFLINE),
+    monthly_project('academic-away', '学术项目 · 异地线下', 6, OFFSITE_PROJECT_RULE, OFFLINE),
+    monthly_project('recommended-internship-city', '导师推荐线下实习 · 同城', 2, RECOMMENDED_INTERNSHIP_RULE, OFFLINE),
+    monthly_project('recommended-internship-away', '导师推荐线下实习 · 异地', 4, RECOMMENDED_INTERNSHIP_RULE, OFFLINE),
+    monthly_project('academic-strategy-submission', '校内或线上学术项目 · 战略方向年度投稿折算', 2,
+                    '原则上适用于校内成员。每年投稿至少 1 篇属于课题组主要战略发展方向的 CCF-A 类或同等认可度论文，'
+                    '可计入 10 个有效参与月。'
+                    f'{OFFSITE_ACADEMIC_RULE}请填写论文题目、投稿信息及所关联的组内项目（如适用）。', CAMPUS_ONLINE,
+                    date_notice='请仔细填写开始和结束日期，明确本次折算的 10 个有效参与月。' + ANNUAL_SUBMISSION_OVERLAP_NOTICE,
+                    required_months=10),
     CreditItem('engineering-delivery', PROJECTS, '线上工程项目 · 成果满足项目指标或结题',
                '交付物能用于完成线上工程项目指标或结题，在项目参与分之外另加 30 分。请填写交付物及对应指标。'),
     CreditItem('project-final-bonus', PROJECTS, '项目最终奖励',

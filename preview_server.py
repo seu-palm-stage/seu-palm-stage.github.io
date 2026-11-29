@@ -20,12 +20,14 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 from build_lab_site import SOURCES, document_fragment
 from credit_items import CREDIT_ITEMS_BY_KEY, MENTORED_PAPER, MENTOR_MONTHLY, RECRUITMENT_INTERVIEW
-from credit_pages import admin_content, admin_history, member_content, member_history
+from credit_pages import (
+    admin_content, admin_history, editable_credit_item, member_content, member_edit_content, member_history,
+)
 from credit_progress import member_progress, render_progress
 from credit_requests import (
     INTERVIEW_NAME_FIELD, MAX_BATCH_ITEMS, MAX_INTERVIEW_NAMES, MAX_MENTEES, MENTEE_FIELDS,
     MENTORED_PUBLICATION_FIELDS, CreditRequests, InterviewCreditError, MentoredPublicationError,
-    MentoringCreditError, ProjectParticipationOverlap,
+    MentoringCreditError, ProjectDurationError, ProjectParticipationOverlap,
 )
 from lab_accounts import Accounts, RESET_PASSWORD_MAX_LENGTH, RESET_PASSWORD_MIN_LENGTH, valid_new_password
 from lab_mail import MailConfigurationError, MailDeliveryError, load_mail_sender
@@ -42,6 +44,10 @@ MAX_CREDIT_FORM_BYTES = 512 * 1024
 CREDIT_REPEATED_FIELDS = (*MENTEE_FIELDS, INTERVIEW_NAME_FIELD)
 MAX_CREDIT_FORM_FIELDS = (4 * MAX_BATCH_ITEMS + 1 + len(MENTEE_FIELDS) * MAX_MENTEES
                           + MAX_INTERVIEW_NAMES + len(MENTORED_PUBLICATION_FIELDS))
+CREDIT_FORM_ERRORS = (
+    ProjectParticipationOverlap, ProjectDurationError, MentoringCreditError, InterviewCreditError, MentoredPublicationError,
+)
+CREDIT_FORM_NOTICE = '请填写申请理由和有效起止日期。需手填积分的事项请填写正数（最多四位小数）。'
 LOGGER = logging.getLogger(__name__)
 TEAM_NAME = 'Secure & Trustworthy Agents (STAGE)'
 TEAM_NAME_HTML = '<strong>S</strong>ecure &amp; <strong>T</strong>rustworthy <strong>Age</strong>nts (STAGE)'
@@ -52,6 +58,44 @@ ADMIN_LINK = '<a class="logout-button admin-link" href="/admin">管理账号</a>
 CHANGE_PASSWORD_LINK = '<a class="logout-button admin-link" href="/forgot-password">修改密码</a>'
 REVIEW_LINK = '<a class="logout-button admin-link" href="/admin/credits">审核积分</a>'
 HISTORY_LINK = '<a class="logout-button admin-link" href="/credits/history">积分记录</a>'
+
+
+def credit_form_entry(key, fields, *, editing=False):
+    point, reason, start, end = (f'{field}.{key}' for field in ('points', 'reason', 'start', 'end'))
+    expected = {point, reason, start, end}
+    details = {}
+    item = CREDIT_ITEMS_BY_KEY.get(key)
+    if item is not None and item.points_per_month is not None:
+        if point not in fields:
+            expected.remove(point)
+    elif key == MENTOR_MONTHLY and (editing or fields.keys() & MENTEE_FIELDS or point not in fields):
+        columns = [fields.get(name, ()) for name in MENTEE_FIELDS]
+        if not columns[0] or len({len(column) for column in columns}) != 1:
+            raise MentoringCreditError('请为每位带教对象填写姓名、开始日期和结束日期。')
+        expected = {reason, *MENTEE_FIELDS}
+        details['mentee_rows'] = list(zip(*columns))
+    elif key == RECRUITMENT_INTERVIEW and (editing or INTERVIEW_NAME_FIELD in fields or point not in fields):
+        names = fields.get(INTERVIEW_NAME_FIELD, ())
+        if not names:
+            raise InterviewCreditError('请填写至少一位面试学生的姓名。')
+        expected.remove(point)
+        expected.add(INTERVIEW_NAME_FIELD)
+        details['interview_names'] = names
+    elif key == MENTORED_PAPER and (editing or fields.keys() & MENTORED_PUBLICATION_FIELDS):
+        if any(field not in fields for field in MENTORED_PUBLICATION_FIELDS):
+            raise MentoredPublicationError('请填写被带教学生姓名、论文标题和会议或期刊。')
+        expected.update(MENTORED_PUBLICATION_FIELDS)
+        details['mentored_publication'] = tuple(fields[field] for field in MENTORED_PUBLICATION_FIELDS)
+    values = (fields.get(point, ''), fields.get(reason, ''), fields.get(start), fields.get(end))
+    return expected, values, details
+
+
+def credit_record_number(value):
+    if re.fullmatch(r'[0-9]{1,19}', value):
+        number = int(value)
+        if number < 2**63:
+            return number
+    return None
 
 
 def replace_login_section(site, section):
@@ -412,7 +456,7 @@ class LabSite:
             match = re.fullmatch(r'token=([A-Za-z0-9_-]{43})', query)
             return self.reset_password_page(match[1] if match else '')
         if path not in {
-            '/', '/search.js', '/admin', '/credits', '/credits/history', '/credit-items.js',
+            '/', '/search.js', '/admin', '/credits', '/credits/history', '/credits/edit', '/credit-items.js',
             '/admin/credits', '/admin/credits/history',
         }:
             return self.answer(HTTPStatus.NOT_FOUND)
@@ -428,15 +472,16 @@ class LabSite:
                 return self.answer(HTTPStatus.FORBIDDEN)
             details = self.accounts.student_login_details() if self.accounts.uses_usernames() else None
             return self.answer(HTTPStatus.OK, admin_page(self.accounts.students(), details))
-        if path in {'/credits', '/credits/history', '/credit-items.js'}:
+        if path in {'/credits', '/credits/history', '/credits/edit', '/credit-items.js'}:
             if session.role != 'student':
                 return self.answer(HTTPStatus.FORBIDDEN)
             if path == '/credit-items.js':
                 return self.answer(HTTPStatus.OK, (ROOT / 'credit-items.js').read_bytes(), 'text/javascript')
             if path == '/credits/history':
-                records = self.credit_requests.for_member(session.name)
-                content = member_history(records)
-                return self.answer(HTTPStatus.OK, credit_page('积分记录', content, '', session.watermark))
+                notices = {'saved=1': '申请修改已保存，等待管理员审核。', 'withdrawn=1': '申请已撤回。'}
+                return self.show_member_history(session, notices.get(environ.get('QUERY_STRING'), ''))
+            if path == '/credits/edit':
+                return self.get_member_credit_edit(session, environ.get('QUERY_STRING', ''))
             notice = '申请已提交，等待管理员审核。' if environ.get('QUERY_STRING') == 'submitted=1' else ''
             return self.show_member_credits(session, notice)
         if path in {'/admin/credits', '/admin/credits/history'}:
@@ -457,17 +502,18 @@ class LabSite:
             with self.state_lock:
                 self.session_store.delete(self.token(environ))
             return self.answer(HTTPStatus.SEE_OTHER, redirect=LOGIN_PAGE, cookie='')
-        if path not in {'/login', '/admin/students', '/credits', '/admin/credits/review', '/admin/credits/delete',
+        if path not in {'/login', '/admin/students', '/credits', '/credits/edit', '/credits/withdraw',
+                        '/admin/credits/review', '/admin/credits/delete',
                         '/forgot-password', '/reset-password'}:
             return self.answer(HTTPStatus.NOT_FOUND)
-        is_credit_submission = path == '/credits'
-        if is_credit_submission:
+        if path in {'/credits', '/credits/edit', '/credits/withdraw'}:
             session = self.current_session(environ)
             if not session or session.role != 'student':
                 return self.answer(HTTPStatus.FORBIDDEN)
-        max_bytes = MAX_CREDIT_FORM_BYTES if is_credit_submission else MAX_FORM_BYTES
-        repeated_fields = CREDIT_REPEATED_FIELDS if is_credit_submission else ()
-        max_fields = MAX_CREDIT_FORM_FIELDS if is_credit_submission else 4
+        is_credit_form = path in {'/credits', '/credits/edit'}
+        max_bytes = MAX_CREDIT_FORM_BYTES if is_credit_form else MAX_FORM_BYTES
+        repeated_fields = CREDIT_REPEATED_FIELDS if is_credit_form else ()
+        max_fields = MAX_CREDIT_FORM_FIELDS if is_credit_form else 4
         size = environ.get('CONTENT_LENGTH') or ''
         if not re.fullmatch(r'[0-9]{1,6}', size) or not 0 < int(size) <= max_bytes:
             return self.answer(HTTPStatus.BAD_REQUEST)
@@ -484,8 +530,12 @@ class LabSite:
             return self.answer(HTTPStatus.BAD_REQUEST)
         if path == '/admin/students':
             return self.change_student_access(environ, fields)
-        if is_credit_submission:
+        if path == '/credits':
             return self.submit_credits(session, fields)
+        if path == '/credits/edit':
+            return self.edit_member_credit(session, fields)
+        if path == '/credits/withdraw':
+            return self.withdraw_member_credit(session, fields)
         if path == '/admin/credits/review':
             return self.review_credits(environ, fields)
         if path == '/admin/credits/delete':
@@ -573,6 +623,62 @@ class LabSite:
         content = member_content(records, secrets.token_urlsafe(24), draft or {})
         return self.answer(status, credit_page('我的积分申请', content, notice, session.watermark))
 
+    def show_member_history(self, session, notice='', status=HTTPStatus.OK):
+        content = member_history(self.credit_requests.for_member(session.name))
+        return self.answer(status, credit_page('积分记录', content, notice, session.watermark))
+
+    def show_member_edit(self, session, record, notice='', draft=None, status=HTTPStatus.OK):
+        content = member_edit_content(record, draft)
+        return self.answer(status, credit_page('编辑积分申请', content, notice, session.watermark))
+
+    def get_member_credit_edit(self, session, query):
+        match = re.fullmatch(r'id=([0-9]{1,19})', query)
+        request_id = credit_record_number(match[1]) if match else None
+        if not request_id:
+            return self.answer(HTTPStatus.BAD_REQUEST)
+        record = self.credit_requests.for_member_request(session.name, request_id)
+        if record is None:
+            return self.answer(HTTPStatus.NOT_FOUND)
+        if not record.pending:
+            return self.show_member_history(session, '只有待审核申请可以编辑。', HTTPStatus.CONFLICT)
+        return self.show_member_edit(session, record)
+
+    def edit_member_credit(self, session, fields):
+        request_id = credit_record_number(fields.get('request_id', ''))
+        revision = credit_record_number(fields.get('revision', ''))
+        if not request_id or revision is None:
+            return self.answer(HTTPStatus.BAD_REQUEST)
+        record = self.credit_requests.for_member_request(session.name, request_id)
+        if record is None:
+            return self.answer(HTTPStatus.NOT_FOUND)
+        conflict = '这条申请已更新、审核或撤回。请打开积分记录查看当前状态。'
+        if not record.pending or record.revision != revision:
+            return self.show_member_history(session, conflict, HTTPStatus.CONFLICT)
+        try:
+            key = editable_credit_item(record).key
+            expected, values, details = credit_form_entry(key, fields, editing=True)
+            if fields.keys() != expected | {'request_id', 'revision'}:
+                raise ValueError('Incomplete or unexpected credit application fields.')
+            edited = self.credit_requests.edit_pending(session.name, request_id, revision, *values, **details)
+        except CREDIT_FORM_ERRORS as error:
+            return self.show_member_edit(session, record, str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
+        except ValueError:
+            return self.show_member_edit(session, record, CREDIT_FORM_NOTICE, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
+        if edited is None:
+            return self.show_member_history(session, conflict, HTTPStatus.CONFLICT)
+        return self.answer(HTTPStatus.SEE_OTHER, redirect='/credits/history?saved=1')
+
+    def withdraw_member_credit(self, session, fields):
+        request_id = credit_record_number(fields.get('request_id', ''))
+        if fields.keys() != {'request_id'} or not request_id:
+            return self.answer(HTTPStatus.BAD_REQUEST)
+        record = self.credit_requests.for_member_request(session.name, request_id)
+        if record is None:
+            return self.answer(HTTPStatus.NOT_FOUND)
+        if not self.credit_requests.withdraw_pending(session.name, request_id):
+            return self.show_member_history(session, '只有待审核申请可以撤回。', HTTPStatus.CONFLICT)
+        return self.answer(HTTPStatus.SEE_OTHER, redirect='/credits/history?withdrawn=1')
+
     def show_admin_credits(self, notice='', draft=None, status=HTTPStatus.OK):
         student_names = [name for _, name, _, _ in self.accounts.students()]
         content = admin_content(self.credit_requests.all(), draft or {}, student_names)
@@ -622,48 +728,22 @@ class LabSite:
                 expected = {'request_token'}
                 previous = {'request_token'}
                 entries = []
-                mentee_rows = None
-                interview_names = None
-                mentored_publication = None
+                details = {}
                 for key in keys:
-                    points_field, reason_field = f'points.{key}', f'reason.{key}'
-                    start_field, end_field = f'start.{key}', f'end.{key}'
-                    if key == MENTOR_MONTHLY and (fields.keys() & MENTEE_FIELDS or points_field not in fields):
-                        columns = [fields.get(name, ()) for name in MENTEE_FIELDS]
-                        if not columns[0] or len({len(column) for column in columns}) != 1:
-                            raise MentoringCreditError('请为每位带教对象填写姓名、开始日期和结束日期。')
-                        mentee_rows = list(zip(*columns))
-                        expected.update((reason_field, *MENTEE_FIELDS))
-                    elif key == RECRUITMENT_INTERVIEW and (INTERVIEW_NAME_FIELD in fields or points_field not in fields):
-                        interview_names = fields.get(INTERVIEW_NAME_FIELD, ())
-                        if not interview_names:
-                            raise InterviewCreditError('请填写至少一位面试学生的姓名。')
-                        expected.update((reason_field, start_field, end_field, INTERVIEW_NAME_FIELD))
-                    else:
-                        expected.update((points_field, reason_field, start_field, end_field))
-                        previous.update((points_field, reason_field))
-                        if key == MENTORED_PAPER and fields.keys() & MENTORED_PUBLICATION_FIELDS:
-                            if any(field not in fields for field in MENTORED_PUBLICATION_FIELDS):
-                                raise MentoredPublicationError('请填写被带教学生姓名、论文标题和会议或期刊。')
-                            mentored_publication = tuple(fields[field] for field in MENTORED_PUBLICATION_FIELDS)
-                            expected.update(MENTORED_PUBLICATION_FIELDS)
+                    entry_fields, values, entry_details = credit_form_entry(key, fields)
+                    expected.update(entry_fields)
+                    previous.update((f'points.{key}', f'reason.{key}'))
+                    details.update(entry_details)
                     item = CREDIT_ITEMS_BY_KEY[key]
-                    entries.append((key, f'{item.group} · {item.label}',
-                                    fields.get(points_field, ''), fields.get(reason_field, ''),
-                                    fields.get(start_field), fields.get(end_field)))
-                is_legacy_batch = (mentee_rows is None and interview_names is None and mentored_publication is None
-                                   and fields.keys() == previous)
+                    entries.append((key, f'{item.group} · {item.label}', *values))
+                is_legacy_batch = not details and fields.keys() == previous
                 if fields.keys() != expected and not is_legacy_batch:
                     raise ValueError('Incomplete or unexpected credit application fields.')
-                self.credit_requests.submit_batch(
-                    session.name, entries, fields['request_token'], mentee_rows=mentee_rows,
-                    interview_names=interview_names, mentored_publication=mentored_publication,
-                )
-        except (ProjectParticipationOverlap, MentoringCreditError, InterviewCreditError, MentoredPublicationError) as error:
+                self.credit_requests.submit_batch(session.name, entries, fields['request_token'], **details)
+        except CREDIT_FORM_ERRORS as error:
             return self.show_member_credits(session, str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         except ValueError:
-            notice = '请填写申请理由和有效起止日期。需手填积分的事项请填写正数（最多四位小数）。'
-            return self.show_member_credits(session, notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
+            return self.show_member_credits(session, CREDIT_FORM_NOTICE, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         return self.answer(HTTPStatus.SEE_OTHER, redirect='/credits?submitted=1')
 
     def review_credits(self, environ, fields):
@@ -671,13 +751,15 @@ class LabSite:
         if not session or session.role != 'admin':
             return self.answer(HTTPStatus.FORBIDDEN)
         required_fields = {'request_id', 'coefficient'}
-        if not required_fields <= fields.keys() <= required_fields | {'reason'}:
+        if not required_fields <= fields.keys() <= required_fields | {'reason', 'revision'}:
             return self.answer(HTTPStatus.BAD_REQUEST)
-        if not re.fullmatch(r'[0-9]{1,19}', fields['request_id']):
+        request_id = credit_record_number(fields['request_id'])
+        revision = credit_record_number(fields.get('revision', '0'))
+        if not request_id or revision is None:
             return self.answer(HTTPStatus.BAD_REQUEST)
         try:
             reviewed = self.credit_requests.review(
-                int(fields['request_id']), fields['coefficient'], fields.get('reason', ''), session.name
+                request_id, fields['coefficient'], fields.get('reason', ''), session.name, revision=revision,
             )
         except ProjectParticipationOverlap as error:
             return self.show_admin_credits(str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
@@ -685,7 +767,7 @@ class LabSite:
             notice = '审核系数须为 0 或正数。审核理由选填，最多 1000 字。'
             return self.show_admin_credits(notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         if reviewed is None:
-            return self.show_admin_credits('这条申请已被处理或已不存在。', status=HTTPStatus.CONFLICT)
+            return self.show_admin_credits('这条申请已更新、撤回或处理，请按当前列表审核。', status=HTTPStatus.CONFLICT)
         return self.answer(HTTPStatus.SEE_OTHER, redirect='/admin/credits?reviewed=1')
 
     def delete_credit(self, environ, fields):
