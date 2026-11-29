@@ -500,7 +500,7 @@ def review_form(record, draft, *, amend=False):
           <input type="hidden" name="revision" value="{record.revision}">
           <label for="coefficient-{request_id}">审核系数</label>
           <input id="coefficient-{request_id}" name="coefficient" type="text" autocomplete="off"
-                 pattern="{COEFFICIENT_PATTERN}" title="请输入 0、正数或分数（如 6/9），分母须大于 0"
+                 pattern="{COEFFICIENT_PATTERN}" title="请输入非负数，例如 0、0.5 或 6/9。分母须大于 0"
                  spellcheck="false" aria-describedby="credit-review-guidance" value="{coefficient}" required>
           <label for="review-reason-{request_id}">审核理由（选填）</label>
           <textarea id="review-reason-{request_id}" name="reason" rows="3" maxlength="1000">{reason}</textarea>
@@ -512,7 +512,7 @@ def admin_review_edit_content(record, draft):
     query = escape(urlencode({'member': record.member_name}))
     return f'''<p><a href="/admin/credits/history?{query}">返回学生积分记录</a></p>
       <h2>{escape(record.member_name)}</h2>
-      <p id="credit-review-guidance" class="document-summary">审核系数可填 0、正数或分数，例如 0.5 或 6/9。保存后，实得积分会重新计算并同步到成员端。</p>
+      <p id="credit-review-guidance" class="document-summary">审核系数可填非负数，例如 0.5 或 6/9。保存后，系统会用新系数重算实得积分，并同步到成员端。</p>
       {request_card(record, review_form=review_form(record, draft, amend=True))}'''
 
 
@@ -524,7 +524,7 @@ def admin_content(records, draft, student_names=()):
         if not record.pending:
             continue
         pending.append(request_card(record, show_member=True, review_form=review_form(record, draft)))
-    return f'''<p id="credit-review-guidance" class="document-summary">实得积分为申请积分乘以审核系数。系数可填 0、正数或分数，例如 0.5 或 6/9。时间均为北京时间。</p>
+    return f'''<p id="credit-review-guidance" class="document-summary">实得积分为申请积分乘以审核系数。系数可填非负数，例如 0.5 或 6/9。时间均为北京时间。</p>
     <section class="credit-history" aria-labelledby="pending-credits">
       <h2 id="pending-credits">待审核申请（{len(pending)}）</h2>
       {''.join(pending) or '<p class="document-summary">暂无待审核申请。</p>'}
