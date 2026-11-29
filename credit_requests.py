@@ -5,12 +5,15 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Context, Decimal, localcontext
 from hashlib import sha256
-from itertools import groupby
+from itertools import combinations, groupby
 import json
 import re
 import sqlite3
+from unicodedata import normalize
 
-from credit_items import CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY, MENTORED_FRONTIER_PAPER, MENTORED_PAPER, RECRUITMENT_INTERVIEW
+from credit_items import (
+    CREDIT_ITEMS_BY_KEY, MENTOR_MONTHLY, MENTORED_FRONTIER_PAPER, MENTORED_PAPER, RECRUITMENT_INTERVIEW, RESOURCES,
+)
 
 
 MAX_BATCH_ITEMS = len(CREDIT_ITEMS_BY_KEY)
@@ -30,6 +33,9 @@ _INTERVIEW_REQUIRED = '请至少填写一位被面试同学的姓名。'
 _MENTORED_PUBLICATION_REQUIRED = '请填写所带学生姓名、论文题目和发表期刊或会议。'
 _MENTORED_FRONTIER_REQUIRED = '请填写所带学生姓名、论文题目、发表期刊或会议及对应的前沿方向。'
 _MENTORED_PAPER_ITEMS = {MENTORED_PAPER, MENTORED_FRONTIER_PAPER}
+_OPERATIONS_BASE_ITEMS = {'operations-rota', 'operations-expenses', 'operations-procurement', 'operations-signatures'}
+_OPERATIONS_ACTIVITY = 'operations-activity-coordination'
+_EVENT_ORGANIZING_ITEMS = {'event-organizing-short', 'event-organizing-day'}
 _MAX_COEFFICIENT_CHARS = 16 * 1024
 COEFFICIENT_PATTERN = r'[+]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)'
 _COEFFICIENT_INPUT = re.compile(COEFFICIENT_PATTERN)
@@ -147,8 +153,21 @@ class CreditRequest:
         return _product_points(self.requested_points, self.coefficient)
 
 
-class ProjectParticipationOverlap(ValueError):
+class CreditOverlapError(ValueError):
+    """The claimed activity or credit period is already represented by another entry."""
+
+    kind = 'duplicate'
+
+    def __init__(self, message, *, kind=None):
+        super().__init__(message)
+        if kind is not None:
+            self.kind = kind
+
+
+class ProjectParticipationOverlap(CreditOverlapError):
     """A member already has a project participation request in the same mode and date range."""
+
+    kind = 'project'
 
 
 class MonthlyDurationError(ValueError):
@@ -181,27 +200,160 @@ def _require_item_details(item_key, provided=False):
         raise error(message)
 
 
-def _check_project_overlap(db, member_name, item_key, start_date, end_date, *, include_pending=True, exclude_request_id=None):
+@dataclass(frozen=True)
+class _CreditClaim:
+    item_key: str | None
+    reason: str
+    dates: tuple[str, str] | None
+    mentees: tuple[tuple[str, tuple[str, str]], ...]
+    interviewees: tuple[str, ...]
+    papers: tuple[tuple[str, str], ...]
+
+
+def _normalized_text(text, separator=' '):
+    return separator.join(normalize('NFKC', text).casefold().split())
+
+
+def _claim(item_key, reason, start_date, end_date, mentee_periods=(), interview_names=(), mentored_publications=()):
+    return _CreditClaim(
+        item_key, _normalized_text(reason), (start_date, end_date) if start_date and end_date else None,
+        tuple((_normalized_text(period.name, ''), (period.start_date, period.end_date)) for period in mentee_periods),
+        tuple(_normalized_text(name, '') for name in interview_names),
+        tuple((_normalized_text(paper.title), _normalized_text(paper.venue)) for paper in mentored_publications),
+    )
+
+
+def _record_claim(record):
+    return _claim(record.item_key, record.reason, record.start_date, record.end_date,
+                  record.mentee_periods, record.interview_names, record.mentored_publications)
+
+
+def _overlapping_dates(left, right):
+    if left is None or right is None:
+        return None
+    start, end = max(left[0], right[0]), min(left[1], right[1])
+    return f'{start} 至 {end}' if start <= end else None
+
+
+def _same_mentee_dates(left, right):
+    name, dates = left
+    other_name, other_dates = right
+    return _overlapping_dates(dates, other_dates) if name == other_name else None
+
+
+def _internal_credit_conflict(claim):
+    for (first, left), (second, right) in combinations(enumerate(claim.mentees, 1), 2):
+        if dates := _same_mentee_dates(left, right):
+            return CreditOverlapError(f'第 {first} 行和第 {second} 行填写了同一位被带教同学，带教日期重叠（{dates}）。',
+                                      kind='mentoring')
+    if len(set(claim.interviewees)) != len(claim.interviewees):
+        return CreditOverlapError('同一条面试申请内只能填写同一位面试同学一次。', kind='interview')
+    if len(set(claim.papers)) != len(claim.papers):
+        return CreditOverlapError('同一条带教论文申请内，标题和发表期刊或会议相同的论文只能填写一次。',
+                                  kind='mentored-paper')
+    return None
+
+
+def _monthly_overlap_group(item_key):
     item = CREDIT_ITEMS_BY_KEY.get(item_key)
-    if item is None or item.participation_mode is None or start_date is None or end_date is None:
-        return
-    overlapping = db.execute('''
-        SELECT item_key, start_date, end_date, coefficient_text
-        FROM credit_requests
-        WHERE member_name = ? AND deleted_at IS NULL AND withdrawn_at IS NULL
-              AND start_date <= ? AND end_date >= ? AND (? IS NULL OR id <> ?)
-        ORDER BY start_date, id
-    ''', (member_name, end_date, start_date, exclude_request_id, exclude_request_id))
-    for row in overlapping:
-        other = CREDIT_ITEMS_BY_KEY.get(row['item_key'])
-        if other is None or other.participation_mode != item.participation_mode:
-            continue
-        coefficient = row['coefficient_text']
-        if (coefficient is None and include_pending) or (coefficient is not None and Decimal(coefficient) > 0):
-            raise ProjectParticipationOverlap(
-                f'服务日期与项目「{other.label}」重叠'
-                f'（{row["start_date"]} 至 {row["end_date"]}）。同一时段每类项目参与积分最多计一项。'
+    if item is None:
+        return None
+    if item.participation_mode is not None:
+        return 'project', item.participation_mode
+    if item.group == RESOURCES:
+        return 'resources', None
+    if item_key in _OPERATIONS_BASE_ITEMS:
+        return 'operations', None
+    if item_key == _OPERATIONS_ACTIVITY:
+        return 'activity-coordination', None
+    return None
+
+
+_MONTHLY_OVERLAP_MESSAGES = {
+    'resources': '公共资源维护的基础积分在同一时段只能申请一次。',
+    'operations': '组务轮值与运行协调的基础积分在同一时段只能申请一次。',
+    'activity-coordination': '组内活动安排与人员通知在同一时段只能申请一次。',
+}
+
+
+def _between_credit_claims(claim, other):
+    if claim.mentees and other.mentees:
+        for position, mentee in enumerate(claim.mentees, 1):
+            for existing in other.mentees:
+                if dates := _same_mentee_dates(mentee, existing):
+                    return CreditOverlapError(f'第 {position} 行的被带教同学已有重叠的带教日期（{dates}）。', kind='mentoring')
+        return None
+    if claim.papers and other.papers:
+        if not set(claim.papers).isdisjoint(other.papers):
+            return CreditOverlapError('这篇带教论文已申请过积分。同一篇论文只能选普通或前沿方向其中一项。', kind='mentored-paper')
+        return None
+
+    dates = _overlapping_dates(claim.dates, other.dates)
+    if dates is None:
+        return None
+    group = _monthly_overlap_group(claim.item_key)
+    if group is not None and group == _monthly_overlap_group(other.item_key):
+        kind, _ = group
+        if kind == 'project':
+            label = CREDIT_ITEMS_BY_KEY[other.item_key].label
+            return ProjectParticipationOverlap(
+                f'服务日期与项目「{label}」重叠（{dates}）。同一时段每类项目参与积分最多计一项。'
             )
+        return CreditOverlapError(f'服务日期重叠（{dates}）。{_MONTHLY_OVERLAP_MESSAGES[kind]}', kind=kind)
+
+    if not claim.reason or claim.reason != other.reason:
+        return None
+    if claim.interviewees and other.interviewees:
+        if not set(claim.interviewees).isdisjoint(other.interviewees):
+            return CreditOverlapError(f'相同面试同学和申请理由已有日期重叠的申请（{dates}）。', kind='interview')
+        return None
+    if claim.item_key in _EVENT_ORGANIZING_ITEMS and other.item_key in _EVENT_ORGANIZING_ITEMS:
+        return CreditOverlapError(f'这项活动已有申请理由相同、日期重叠的记录（{dates}）。组织同一活动只能按一种方式计分。',
+                                  kind='event-organizing')
+    if claim.item_key == other.item_key:
+        return CreditOverlapError(f'该事项已有申请理由相同、日期重叠的记录（{dates}）。请勿重复申请。')
+    return None
+
+
+def _occupies_credit(record, *, include_pending=True):
+    if record.withdrawn_at is not None:
+        return False
+    return include_pending if record.coefficient is None else record.coefficient > 0
+
+
+def find_credit_conflicts(records: Iterable[CreditRequest]) -> dict[int, CreditOverlapError]:
+    """Find one conflict per affected request ID among supplied nondeleted records."""
+    by_member = {}
+    conflicts = {}
+    for record in records:
+        if not _occupies_credit(record):
+            continue
+        claim = _record_claim(record)
+        if conflict := _internal_credit_conflict(claim):
+            conflicts[record.id] = conflict
+        earlier = by_member.setdefault(record.member_name, [])
+        for other_id, other in earlier:
+            if conflict := _between_credit_claims(claim, other):
+                conflicts.setdefault(record.id, conflict)
+                conflicts.setdefault(other_id, conflict)
+        earlier.append((record.id, claim))
+    return conflicts
+
+
+def _check_credit_overlap(db, member_name, claim, *, include_pending=True, exclude_request_id=None):
+    if conflict := _internal_credit_conflict(claim):
+        raise conflict
+    active = db.execute(f'''
+        SELECT {_REQUEST_COLUMNS} FROM credit_requests
+        WHERE member_name = ? AND deleted_at IS NULL AND withdrawn_at IS NULL
+              AND (? IS NULL OR id <> ?) AND (? OR coefficient_text IS NOT NULL)
+        ORDER BY start_date, id
+    ''', (member_name, exclude_request_id, exclude_request_id, include_pending)).fetchall()
+    for row in active:
+        record = _credit_request(row)
+        if _occupies_credit(record, include_pending=include_pending):
+            if conflict := _between_credit_claims(claim, _record_claim(record)):
+                raise conflict
 
 
 def _product_points(points, coefficient):
@@ -560,14 +712,21 @@ def _utc_timestamp():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
-def _credit_request(row):
-    coefficient = row['coefficient_text']
-    periods = row['mentee_periods']
-    interview_names = row['interview_names']
-    publication = row['mentored_publication']
+def _credit_details(snapshots):
+    periods, interview_names, publication = snapshots
     papers = json.loads(publication) if publication is not None else []
     if isinstance(papers, dict):
         papers = [papers]
+    return (
+        tuple(MenteePeriod(**period) for period in json.loads(periods)) if periods is not None else (),
+        tuple(json.loads(interview_names)) if interview_names is not None else (),
+        tuple(MentoredPublication(**paper) for paper in papers),
+    )
+
+
+def _credit_request(row):
+    coefficient = row['coefficient_text']
+    mentee_periods, interview_names, mentored_publications = _credit_details(tuple(row[column] for column in _DETAIL_COLUMNS))
     return CreditRequest(
         id=row['id'],
         member_name=row['member_name'],
@@ -582,9 +741,9 @@ def _credit_request(row):
         item_label=row['item_label'],
         start_date=row['start_date'],
         end_date=row['end_date'],
-        mentee_periods=tuple(MenteePeriod(**period) for period in json.loads(periods)) if periods is not None else (),
-        interview_names=tuple(json.loads(interview_names)) if interview_names is not None else (),
-        mentored_publications=tuple(MentoredPublication(**paper) for paper in papers),
+        mentee_periods=mentee_periods,
+        interview_names=interview_names,
+        mentored_publications=mentored_publications,
         revision=row['revision'],
         withdrawn_at=row['withdrawn_at'],
     )
@@ -676,7 +835,7 @@ class CreditRequests:
                 )
                 if start_date is None:
                     raise ValueError('Both activity dates are required.')
-                _check_project_overlap(db, member_name, item_key, start_date, end_date)
+                _check_credit_overlap(db, member_name, _claim(item_key, reason, start_date, end_date))
                 db.execute('''
                     INSERT INTO credit_requests (
                         member_name, requested_units, reason, request_token, submitted_at,
@@ -752,7 +911,8 @@ class CreditRequests:
                 _require_item_details(item_key, any(snapshots))
                 if start_date is None:
                     raise ValueError('Both activity dates are required for each credit item.')
-                _check_project_overlap(db, member_name, item_key, start_date, end_date)
+                claim = _claim(item_key, reason, start_date, end_date, *_credit_details(snapshots))
+                _check_credit_overlap(db, member_name, claim)
                 # A period keeps internal row tokens distinct from submitter-supplied tokens.
                 db.execute('''
                     INSERT INTO credit_requests (
@@ -815,7 +975,8 @@ class CreditRequests:
             _require_item_details(item_key, any(snapshots))
             if start_date is None:
                 raise ValueError('Both activity dates are required.')
-            _check_project_overlap(db, member_name, item_key, start_date, end_date, exclude_request_id=request_id)
+            claim = _claim(item_key, reason, start_date, end_date, *_credit_details(snapshots))
+            _check_credit_overlap(db, member_name, claim, exclude_request_id=request_id)
 
             fingerprint = row['submission_fingerprint'] or _submission_fingerprint(_submission_values(row))
             db.execute('''
@@ -848,9 +1009,19 @@ class CreditRequests:
             ''')
             return [_credit_request(row) for row in rows]
 
-    def review(self, request_id, coefficient, reason='', reviewer_name=None, *, revision=None) -> CreditRequest | None:
+    def get_request(self, request_id) -> CreditRequest | None:
         _validate_request_id(request_id)
-        if revision is not None:
+        with self._connect() as db:
+            row = db.execute(f'''
+                SELECT {_REQUEST_COLUMNS} FROM credit_requests WHERE id = ? AND deleted_at IS NULL
+            ''', (request_id,)).fetchone()
+            return _credit_request(row) if row is not None else None
+
+    def review(
+        self, request_id, coefficient, reason='', reviewer_name=None, *, revision=None, amend: bool = False,
+    ) -> CreditRequest | None:
+        _validate_request_id(request_id)
+        if amend or revision is not None:
             _validate_revision(revision)
         coefficient = _coefficient_text(coefficient)
         if isinstance(reason, str) and not reason.strip():
@@ -859,23 +1030,26 @@ class CreditRequests:
             reason = _required_text(reason, 'Review reason', 1000)
         reviewer_name = _required_text(reviewer_name, 'Reviewer name', 40)
 
+        review_state = 'IS NOT NULL' if amend else 'IS NULL'
+        eligible = f'''id = ? AND coefficient_text {review_state} AND deleted_at IS NULL
+                       AND withdrawn_at IS NULL AND (? IS NULL OR revision = ?)'''
+        identity = request_id, revision, revision
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            pending = db.execute('''
-                SELECT member_name, item_key, start_date, end_date FROM credit_requests
-                WHERE id = ? AND coefficient_text IS NULL AND deleted_at IS NULL
-                      AND withdrawn_at IS NULL AND (? IS NULL OR revision = ?)
-            ''', (request_id, revision, revision)).fetchone()
-            if pending is None:
+            row = db.execute(f'SELECT {_REQUEST_COLUMNS} FROM credit_requests WHERE {eligible}', identity).fetchone()
+            if row is None:
                 return None
+            if amend and row['revision'] == _MAX_REQUEST_ID:
+                raise ValueError('Request revision cannot be increased.')
             if Decimal(coefficient) > 0:
-                _check_project_overlap(db, *pending, include_pending=False)
-            update = db.execute('''
+                request = _credit_request(row)
+                _check_credit_overlap(db, request.member_name, _record_claim(request),
+                                      include_pending=False, exclude_request_id=request_id)
+            update = db.execute(f'''
                 UPDATE credit_requests
-                SET coefficient_text = ?, review_reason = ?, reviewed_by = ?, reviewed_at = ?
-                WHERE id = ? AND coefficient_text IS NULL AND deleted_at IS NULL
-                      AND withdrawn_at IS NULL AND (? IS NULL OR revision = ?)
-            ''', (coefficient, reason, reviewer_name, _utc_timestamp(), request_id, revision, revision))
+                SET coefficient_text = ?, review_reason = ?, reviewed_by = ?, reviewed_at = ?, revision = revision + ?
+                WHERE {eligible}
+            ''', (coefficient, reason, reviewer_name, _utc_timestamp(), 1 if amend else 0, *identity))
             if not update.rowcount:
                 return None
             row = db.execute(

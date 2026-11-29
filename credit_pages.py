@@ -390,6 +390,8 @@ def member_edit_content(record, draft=None):
 def history_row(record, approved_points, member):
     actual = '—' if approved_points is None else f'{number(approved_points)} 分'
     actions = request_delete(record, member=member) if member is not None else member_request_actions(record)
+    if member is not None and record.coefficient is not None and not record.withdrawn_at:
+        actions = f'<a href="/admin/credits/edit?id={record.id}">编辑审核结果</a>' + actions
     status = '已撤回' if record.withdrawn_at else request_status(approved_points)
     withdrawal = f'<dt>撤回时间</dt><dd>{time_tag(record.withdrawn_at)}</dd>' if record.withdrawn_at else ''
     return f'''<tr>
@@ -452,6 +454,7 @@ def member_content(records, token, draft):
       </div>
       <p class="document-summary">按<a href="/#service-standards" target="_blank" rel="noopener">公共服务计分标准</a>逐项填写服务日期和理由，按表单提示填报积分。</p>
       <p class="document-summary">{MONTHLY_SCORE_NOTICE}{PROJECT_PARTICIPATION_LIMIT}</p>
+      <p class="document-summary">同一时段的公共资源维护和组务轮值各计一次基础分。按次或按项申报时，请在理由中写明具体活动或成果，便于核对重复申请。</p>
       <noscript><p class="document-summary">启用 JavaScript 后可从列表添加或移除事项。</p></noscript>
       <p class="credit-picker-feedback" role="status" data-credit-feedback></p>
       <div class="credit-workspace">
@@ -485,6 +488,35 @@ def student_history_list(student_names, record_counts):
     return '<ul class="credit-student-list">' + ''.join(links) + '</ul>'
 
 
+def review_form(record, draft, *, amend=False):
+    request_id = str(record.id)
+    action = '/admin/credits/edit' if amend else '/admin/credits/review'
+    button = '保存审核结果' if amend else '确认审核'
+    default_coefficient = number(record.coefficient) if amend else ''
+    inputs = draft if draft.get('request_id') == request_id else {}
+    coefficient = escape(inputs.get('coefficient', default_coefficient))
+    reason = escape(inputs.get('reason', record.review_reason or ''))
+    return f'''<form class="credit-form credit-review-form" action="{action}" method="post">
+          <input type="hidden" name="request_id" value="{request_id}">
+          <input type="hidden" name="revision" value="{record.revision}">
+          <label for="coefficient-{request_id}">审核系数</label>
+          <input id="coefficient-{request_id}" name="coefficient" type="text" inputmode="decimal" autocomplete="off"
+                 pattern="{COEFFICIENT_PATTERN}" title="请输入 0 或正数"
+                 spellcheck="false" aria-describedby="credit-review-guidance" value="{coefficient}" required>
+          <label for="review-reason-{request_id}">审核理由（选填）</label>
+          <textarea id="review-reason-{request_id}" name="reason" rows="3" maxlength="1000">{reason}</textarea>
+          <button class="logout-button credit-primary" type="submit">{button}</button>
+        </form>'''
+
+
+def admin_review_edit_content(record, draft):
+    query = escape(urlencode({'member': record.member_name}))
+    return f'''<p><a href="/admin/credits/history?{query}">返回学生积分记录</a></p>
+      <h2>{escape(record.member_name)}</h2>
+      <p id="credit-review-guidance" class="document-summary">保存后，实得积分按申请积分乘以新的审核系数重新计算，并同步到成员端。</p>
+      {request_card(record, review_form=review_form(record, draft, amend=True))}'''
+
+
 def admin_content(records, draft, student_names=()):
     pending = []
     record_counts = Counter()
@@ -492,20 +524,7 @@ def admin_content(records, draft, student_names=()):
         record_counts[record.member_name] += 1
         if not record.pending:
             continue
-        request_id = str(record.id)
-        inputs = draft if draft.get('request_id') == request_id else {}
-        form = f'''<form class="credit-form credit-review-form" action="/admin/credits/review" method="post">
-          <input type="hidden" name="request_id" value="{request_id}">
-          <input type="hidden" name="revision" value="{record.revision}">
-          <label for="coefficient-{request_id}">审核系数</label>
-          <input id="coefficient-{request_id}" name="coefficient" type="text" inputmode="decimal" autocomplete="off"
-                 pattern="{COEFFICIENT_PATTERN}" title="请输入 0 或正数"
-                 spellcheck="false" aria-describedby="credit-review-guidance" value="{escape(inputs.get('coefficient', ''))}" required>
-          <label for="review-reason-{request_id}">审核理由（选填）</label>
-          <textarea id="review-reason-{request_id}" name="reason" rows="3" maxlength="1000">{escape(inputs.get('reason', ''))}</textarea>
-          <button class="logout-button credit-primary" type="submit">确认审核</button>
-        </form>'''
-        pending.append(request_card(record, show_member=True, review_form=form))
+        pending.append(request_card(record, show_member=True, review_form=review_form(record, draft)))
     return f'''<p id="credit-review-guidance" class="document-summary">实得积分为申请积分乘以审核系数。系数可填 0 或正数，例如 0.5 或 1.25。时间均为北京时间。</p>
     <section class="credit-history" aria-labelledby="pending-credits">
       <h2 id="pending-credits">待审核申请（{len(pending)}）</h2>

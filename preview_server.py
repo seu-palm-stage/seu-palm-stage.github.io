@@ -21,13 +21,14 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 from build_lab_site import SOURCES, document_fragment
 from credit_items import CREDIT_ITEMS_BY_KEY, MENTORED_PAPER, MENTORED_PAPER_KEYS, MENTOR_MONTHLY, RECRUITMENT_INTERVIEW
 from credit_pages import (
-    admin_content, admin_history, editable_credit_item, member_content, member_edit_content, member_history, paper_input_columns,
+    admin_content, admin_history, admin_review_edit_content, editable_credit_item, member_content,
+    member_edit_content, member_history, paper_input_columns,
 )
 from credit_progress import member_progress, render_progress
 from credit_requests import (
     INTERVIEW_NAME_FIELD, MAX_BATCH_ITEMS, MAX_INTERVIEW_NAMES, MAX_MENTEES, MAX_MENTORED_PUBLICATIONS, MENTEE_FIELDS,
-    MENTORED_PUBLICATION_FIELDS, CreditRequests, InterviewCreditError, MentoredPublicationError,
-    MentoringCreditError, MonthlyDurationError, ProjectParticipationOverlap,
+    MENTORED_PUBLICATION_FIELDS, CreditOverlapError, CreditRequests, InterviewCreditError, MentoredPublicationError,
+    MentoringCreditError, MonthlyDurationError,
 )
 from lab_accounts import Accounts, RESET_PASSWORD_MAX_LENGTH, RESET_PASSWORD_MIN_LENGTH, valid_new_password
 from lab_mail import MailConfigurationError, MailDeliveryError, load_mail_sender
@@ -48,7 +49,7 @@ MAX_CREDIT_FORM_FIELDS = (4 * MAX_BATCH_ITEMS + 1 + len(MENTEE_FIELDS) * MAX_MEN
                           + MAX_INTERVIEW_NAMES + len(MENTORED_PUBLICATION_FIELDS)
                           + len(PAPER_REPEATED_FIELDS) * MAX_MENTORED_PUBLICATIONS)
 CREDIT_FORM_ERRORS = (
-    ProjectParticipationOverlap, MonthlyDurationError, MentoringCreditError, InterviewCreditError, MentoredPublicationError,
+    CreditOverlapError, MonthlyDurationError, MentoringCreditError, InterviewCreditError, MentoredPublicationError,
 )
 CREDIT_FORM_NOTICE = '请填写申请理由和有效起止日期。需手填积分的事项请填写正数（最多四位小数）。'
 LOGGER = logging.getLogger(__name__)
@@ -109,6 +110,11 @@ def credit_record_number(value):
         if number < 2**63:
             return number
     return None
+
+
+def credit_query_id(query):
+    name, _, value = query.partition('=')
+    return credit_record_number(value) if name == 'id' else None
 
 
 def replace_login_section(site, section):
@@ -470,7 +476,7 @@ class LabSite:
             return self.reset_password_page(match[1] if match else '')
         if path not in {
             '/', '/search.js', '/admin', '/credits', '/credits/history', '/credits/edit', '/credit-items.js',
-            '/admin/credits', '/admin/credits/history',
+            '/admin/credits', '/admin/credits/history', '/admin/credits/edit',
         }:
             return self.answer(HTTPStatus.NOT_FOUND)
         session = self.current_session(environ)
@@ -501,11 +507,13 @@ class LabSite:
                 return self.get_member_credit_edit(session, environ.get('QUERY_STRING', ''))
             notice = '申请已提交，等待管理员审核。' if environ.get('QUERY_STRING') == 'submitted=1' else ''
             return self.show_member_credits(session, notice)
-        if path in {'/admin/credits', '/admin/credits/history'}:
+        if path in {'/admin/credits', '/admin/credits/history', '/admin/credits/edit'}:
             if session.role != 'admin':
                 return self.answer(HTTPStatus.FORBIDDEN)
             if path == '/admin/credits/history':
                 return self.get_admin_history(environ)
+            if path == '/admin/credits/edit':
+                return self.get_admin_credit_edit(environ.get('QUERY_STRING', ''))
             notices = {'reviewed=1': '审核已保存。', 'deleted=1': '记录已删除，学生端积分已更新。'}
             notice = notices.get(environ.get('QUERY_STRING'), '')
             return self.show_admin_credits(notice)
@@ -520,7 +528,7 @@ class LabSite:
                 self.session_store.delete(self.token(environ))
             return self.answer(HTTPStatus.SEE_OTHER, redirect=LOGIN_PAGE, cookie='')
         if path not in {'/login', '/admin/students', '/credits', '/credits/edit', '/credits/withdraw', '/credits/delete',
-                        '/admin/credits/review', '/admin/credits/delete',
+                        '/admin/credits/review', '/admin/credits/edit', '/admin/credits/delete',
                         '/forgot-password', '/reset-password'}:
             return self.answer(HTTPStatus.NOT_FOUND)
         if path in {'/credits', '/credits/edit', '/credits/withdraw', '/credits/delete'}:
@@ -553,8 +561,8 @@ class LabSite:
             return self.edit_member_credit(session, fields)
         if path in {'/credits/withdraw', '/credits/delete'}:
             return self.manage_member_credit(session, fields, delete=path == '/credits/delete')
-        if path == '/admin/credits/review':
-            return self.review_credits(environ, fields)
+        if path in {'/admin/credits/review', '/admin/credits/edit'}:
+            return self.review_credits(environ, fields, amend=path == '/admin/credits/edit')
         if path == '/admin/credits/delete':
             return self.delete_credit(environ, fields)
         if path in {'/forgot-password', '/reset-password'}:
@@ -649,8 +657,7 @@ class LabSite:
         return self.answer(status, credit_page('编辑积分申请', content, notice, session.watermark))
 
     def get_member_credit_edit(self, session, query):
-        match = re.fullmatch(r'id=([0-9]{1,19})', query)
-        request_id = credit_record_number(match[1]) if match else None
+        request_id = credit_query_id(query)
         if not request_id:
             return self.answer(HTTPStatus.BAD_REQUEST)
         record = self.credit_requests.for_member_request(session.name, request_id)
@@ -709,20 +716,37 @@ class LabSite:
         content = admin_history(self.credit_requests.for_member(member), member)
         return self.answer(status, credit_page('学生积分记录', content, notice))
 
+    def show_admin_credit_edit(self, record, notice='', draft=None, status=HTTPStatus.OK):
+        content = admin_review_edit_content(record, draft or {})
+        return self.answer(status, credit_page('编辑审核结果', content, notice))
+
+    def get_admin_credit_edit(self, query):
+        request_id = credit_query_id(query)
+        if not request_id:
+            return self.answer(HTTPStatus.BAD_REQUEST)
+        record = self.credit_requests.get_request(request_id)
+        if record is None:
+            return self.answer(HTTPStatus.NOT_FOUND)
+        if record.coefficient is None or record.withdrawn_at:
+            return self.show_admin_history(record.member_name, '只有已审核的申请可以编辑审核结果。', HTTPStatus.CONFLICT)
+        return self.show_admin_credit_edit(record)
+
     def get_admin_history(self, environ):
         query = environ.get('QUERY_STRING', '')
         if not query:
             return self.answer(HTTPStatus.SEE_OTHER, redirect='/admin/credits#reviewed-credits')
         try:
-            params = parse_qs(query, max_num_fields=2, keep_blank_values=True, errors='strict')
+            params = parse_qs(query, max_num_fields=3, keep_blank_values=True, errors='strict')
         except ValueError:
             return self.answer(HTTPStatus.BAD_REQUEST)
-        if not {'member'} <= params.keys() <= {'member', 'deleted'} or any(len(values) != 1 for values in params.values()):
+        if not {'member'} <= params.keys() <= {'member', 'deleted', 'updated'} or any(len(values) != 1 for values in params.values()):
             return self.answer(HTTPStatus.BAD_REQUEST)
         member = params['member'][0].strip()
         if not 0 < len(member) <= 40 or '\x00' in member:
             return self.answer(HTTPStatus.BAD_REQUEST)
         notice = '记录已删除，学生端积分已更新。' if params.get('deleted') == ['1'] else ''
+        if params.get('updated') == ['1']:
+            notice = '审核结果已更新，成员端积分已同步。'
         return self.show_admin_history(member, notice)
 
     def submit_credits(self, session, fields):
@@ -769,28 +793,45 @@ class LabSite:
             return self.show_member_credits(session, CREDIT_FORM_NOTICE, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         return self.answer(HTTPStatus.SEE_OTHER, redirect='/credits?submitted=1')
 
-    def review_credits(self, environ, fields):
+    def review_credits(self, environ, fields, *, amend=False):
         session = self.current_session(environ)
         if not session or session.role != 'admin':
             return self.answer(HTTPStatus.FORBIDDEN)
         required_fields = {'request_id', 'coefficient'}
+        if amend:
+            required_fields.add('revision')
         if not required_fields <= fields.keys() <= required_fields | {'reason', 'revision'}:
             return self.answer(HTTPStatus.BAD_REQUEST)
         request_id = credit_record_number(fields['request_id'])
         revision = credit_record_number(fields.get('revision', '0'))
         if not request_id or revision is None:
             return self.answer(HTTPStatus.BAD_REQUEST)
+        record = None
+        if amend:
+            record = self.credit_requests.get_request(request_id)
+            if record is None:
+                return self.answer(HTTPStatus.NOT_FOUND)
+            if record.coefficient is None or record.withdrawn_at or record.revision != revision:
+                return self.show_admin_history(record.member_name, '申请状态或审核结果已更新，请查看当前记录。',
+                                               HTTPStatus.CONFLICT)
         try:
             reviewed = self.credit_requests.review(
-                request_id, fields['coefficient'], fields.get('reason', ''), session.name, revision=revision,
+                request_id, fields['coefficient'], fields.get('reason', ''), session.name, revision=revision, amend=amend,
             )
-        except ProjectParticipationOverlap as error:
-            return self.show_admin_credits(str(error), fields, HTTPStatus.UNPROCESSABLE_ENTITY)
-        except ValueError:
-            notice = '审核系数须为 0 或正数。审核理由选填，最多 1000 字。'
+        except ValueError as error:
+            notice = (str(error) if isinstance(error, CreditOverlapError)
+                      else '审核系数须为 0 或正数。审核理由选填，最多 1000 字。')
+            if record is not None:
+                return self.show_admin_credit_edit(record, notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
             return self.show_admin_credits(notice, fields, HTTPStatus.UNPROCESSABLE_ENTITY)
         if reviewed is None:
+            if record is not None:
+                return self.show_admin_history(record.member_name, '申请状态或审核结果已更新，请查看当前记录。',
+                                               HTTPStatus.CONFLICT)
             return self.show_admin_credits('这条申请已更新、撤回或处理，请按当前列表审核。', status=HTTPStatus.CONFLICT)
+        if amend:
+            query = urlencode({'member': reviewed.member_name, 'updated': '1'})
+            return self.answer(HTTPStatus.SEE_OTHER, redirect='/admin/credits/history?' + query)
         return self.answer(HTTPStatus.SEE_OTHER, redirect='/admin/credits?reviewed=1')
 
     def delete_credit(self, environ, fields):
