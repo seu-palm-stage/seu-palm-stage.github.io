@@ -120,10 +120,12 @@ def mentee_fields(name='', start='', end=''):
               </label>
               <div class="credit-entry-dates">
                 <label>开始日期
-                  <input type="date" name="{start_field}" value="{escape(start)}" data-credit-start required>
+                  <input type="date" name="{start_field}" value="{escape(start)}"
+                         min="0001-01-01" max="9999-12-31" data-credit-start required>
                 </label>
                 <label>结束日期
-                  <input type="date" name="{end_field}" value="{escape(end)}" data-credit-end required>
+                  <input type="date" name="{end_field}" value="{escape(end)}"
+                         min="0001-01-01" max="9999-12-31" data-credit-end required>
                 </label>
               </div>
               <output data-mentee-points>—</output>
@@ -134,7 +136,7 @@ def mentee_fields(name='', start='', end=''):
 def mentoring_fields(mentees):
     rows = ''.join(mentee_fields(*row) for row in mentees) or mentee_fields()
     return f'''<div class="credit-entry-fields" data-mentee-form data-mentee-limit="{MAX_MENTEES}">
-            <p class="credit-item-rule">每人按完整月计分，起止当天均计入。例如 3 月 10 日至 4 月 9 日计 1 个月。每人每个完整月计 0.5 分。</p>
+            <p class="credit-item-rule">每人每满一个月计 0.5 分，不足一个月的部分不计分。起止当天均计入，例如 3 月 10 日至 4 月 9 日计 1 个月。</p>
             <div class="credit-entries" data-mentee-rows>{rows}</div>
             <button class="logout-button" type="button" data-mentee-add>添加带教对象</button>
             <div><strong>申请积分合计</strong> <output data-mentee-total>—</output></div>

@@ -622,7 +622,7 @@ class LabSite:
                 for key in keys:
                     points_field, reason_field = f'points.{key}', f'reason.{key}'
                     start_field, end_field = f'start.{key}', f'end.{key}'
-                    if key == MENTOR_MONTHLY and (fields.keys().intersection(MENTEE_FIELDS) or points_field not in fields):
+                    if key == MENTOR_MONTHLY and (fields.keys() & MENTEE_FIELDS or points_field not in fields):
                         columns = [fields.get(name, ()) for name in MENTEE_FIELDS]
                         if not columns[0] or len({len(column) for column in columns}) != 1:
                             raise MentoringCreditError('请为每位带教对象填写姓名、开始日期和结束日期。')

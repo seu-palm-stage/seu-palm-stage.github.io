@@ -63,18 +63,55 @@
     return months - Number(afterEnd.getUTCDate() < anniversaryDay);
   }
 
+  function connectRows(form, kind, connectRow, updateScores) {
+    const selector = (field) => `[data-${kind}-${field}]`;
+    const rows = form.querySelector(selector('rows'));
+    const template = form.querySelector(selector('template'));
+    const add = form.querySelector(selector('add'));
+    const limit = Number(form.getAttribute(`data-${kind}-limit`));
+    const update = () => updateScores(rows.children);
+
+    function updateRows() {
+      add.disabled = rows.children.length >= limit;
+      for (const row of rows.children) {
+        row.querySelector(selector('remove')).hidden = rows.children.length === 1;
+      }
+      update();
+    }
+
+    for (const row of rows.children) connectRow(row, update);
+    add.hidden = false;
+    updateRows();
+
+    add.addEventListener('click', () => {
+      if (rows.children.length >= limit) return;
+      const row = template.content.firstElementChild.cloneNode(true);
+      rows.append(row);
+      connectRow(row, update);
+      updateRows();
+      row.querySelector(selector('name')).focus();
+    });
+
+    rows.addEventListener('click', (event) => {
+      if (!(event.target instanceof Element)) return;
+      const remove = event.target.closest(selector('remove'));
+      if (!remove || rows.children.length === 1) return;
+      const row = remove.closest(selector('row'));
+      const next = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      updateRows();
+      next.querySelector(selector('name')).focus();
+    });
+  }
+
   function connectMentees(form) {
-    const rows = form.querySelector('[data-mentee-rows]');
-    const template = form.querySelector('[data-mentee-template]');
-    const add = form.querySelector('[data-mentee-add]');
     const total = form.querySelector('[data-mentee-total]');
     const zeroNotice = form.querySelector('[data-mentee-zero]');
-    const limit = Number(form.dataset.menteeLimit);
 
-    function updateScores() {
+    function updateScores(rows) {
       let totalMonths = 0;
       let validRows = 0;
-      for (const row of rows.children) {
+      for (const row of rows) {
         const start = row.querySelector('[data-credit-start]');
         const end = row.querySelector('[data-credit-end]');
         const output = row.querySelector('[data-mentee-points]');
@@ -89,44 +126,34 @@
         validRows += 1;
       }
       total.value = validRows ? `${totalMonths / 2} 分` : '—';
-      const isZero = validRows > 0 && validRows === rows.children.length && totalMonths === 0;
+      const isZero = validRows > 0 && validRows === rows.length && totalMonths === 0;
       zeroNotice.hidden = !isZero;
       if (isZero) {
-        rows.firstElementChild.querySelector('[data-credit-end]').setCustomValidity(zeroNotice.textContent.trim());
+        rows[0].querySelector('[data-credit-end]').setCustomValidity(zeroNotice.textContent.trim());
       }
     }
 
-    function updateRows() {
-      add.disabled = rows.children.length >= limit;
-      for (const row of rows.children) {
-        row.querySelector('[data-mentee-remove]').hidden = rows.children.length === 1;
-      }
-      updateScores();
+    connectRows(form, 'mentee', connectDates, updateScores);
+  }
+
+  function connectInterviews(form) {
+    const total = form.querySelector('[data-interview-total]');
+
+    function connectName(row, update) {
+      const input = row.querySelector('[data-interview-name]');
+      input.addEventListener('input', update);
+      input.addEventListener('change', update);
     }
 
-    for (const row of rows.children) connectDates(row, updateScores);
-    add.hidden = false;
-    updateRows();
+    function updateScores(rows) {
+      let filled = 0;
+      for (const row of rows) {
+        if (row.querySelector('[data-interview-name]').value.trim()) filled += 1;
+      }
+      total.value = filled ? `${filled / 2} 分` : '—';
+    }
 
-    add.addEventListener('click', () => {
-      if (rows.children.length >= limit) return;
-      const row = template.content.firstElementChild.cloneNode(true);
-      rows.append(row);
-      connectDates(row, updateScores);
-      updateRows();
-      row.querySelector('[data-mentee-name]').focus();
-    });
-
-    rows.addEventListener('click', (event) => {
-      if (!(event.target instanceof Element)) return;
-      const remove = event.target.closest('[data-mentee-remove]');
-      if (!remove || rows.children.length === 1) return;
-      const row = remove.closest('[data-mentee-row]');
-      const next = row.nextElementSibling || row.previousElementSibling;
-      row.remove();
-      updateRows();
-      next.querySelector('[data-mentee-name]').focus();
-    });
+    connectRows(form, 'interview', connectName, updateScores);
   }
 
   function register(entry) {
@@ -134,8 +161,13 @@
     selected.set(key, entry);
     entry.querySelector('[data-credit-remove]').hidden = false;
     const mentees = entry.querySelector('[data-mentee-form]');
-    if (mentees) connectMentees(mentees);
-    else connectDates(entry);
+    if (mentees) {
+      connectMentees(mentees);
+    } else {
+      connectDates(entry);
+      const interviews = entry.querySelector('[data-interview-form]');
+      if (interviews) connectInterviews(interviews);
+    }
     showChoiceState(key);
   }
 
