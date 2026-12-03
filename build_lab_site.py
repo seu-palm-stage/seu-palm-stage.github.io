@@ -46,7 +46,7 @@ SOURCES = {
             37: ('project-applications', 5, '项目申请材料撰写'),
             39: ('outreach', 5, '宣传与资源获取'),
             42: ('group-operations', 5, '组务轮值与运行协调'),
-            45: ('publication-support', 3, '论文奖励或报销'),
+            45: ('publication-support', 3, '奖励与报销'),
         },
         'tables': {6: 'service-credits', 13: 'service-overview', 17: 'project-participation'},
     },

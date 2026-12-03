@@ -97,7 +97,7 @@ CREDIT_ITEMS = (
                points_per_month=RESOURCE_POINTS_PER_MONTH),
     CreditItem(MENTOR_MONTHLY, MENTORING, '带教本科生或研零生',
                '每带教 1 人计 0.5 分/月。担任 mentor 需至少发表 1 篇 CCF-A 类或同等认可度论文，'
-               '原则上每周与所带学生开会并及时回应问题。请逐人填写姓名和带教起止日期，按完整月自动计分。'),
+               '原则上每周与所带学生开会并及时回应问题。请逐人填写姓名和带教起止日期，带教月数向上取整后自动计分。'),
     CreditItem(RECRUITMENT_INTERVIEW, MENTORING, '面试有意向进组的学生',
                '每面试 1 人次计 0.5 分，原则上每次至少半小时。每人次填写一行姓名，系统自动汇总积分。'),
     CreditItem(MENTORED_PAPER, MENTORING, '带教发表 CCF-A 类或相当认可度论文',

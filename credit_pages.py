@@ -183,15 +183,13 @@ def mentee_fields(name='', start='', end=''):
 
 def mentoring_fields(mentees, *, admin=False):
     rows = ''.join(mentee_fields(*row) for row in mentees) or mentee_fields()
-    mode = ' data-mentee-admin' if admin else ''
     total_label = '按带教日期计算的参考积分' if admin else '申请积分合计'
-    return f'''<div class="credit-entry-fields" data-mentee-form data-mentee-limit="{MAX_MENTEES}"{mode}>
-            <p class="credit-item-rule">每人每满一个月计 0.5 分，不足一个月的部分不计分。起止当天均计入，例如 3 月 10 日至 4 月 9 日计 1 个月。</p>
+    return f'''<div class="credit-entry-fields" data-mentee-form data-mentee-limit="{MAX_MENTEES}">
+            <p class="credit-item-rule">起止当天均计入。每位学生的带教月数向上取整，每月计 0.5 分。例如 3 月 10 日至 4 月 9 日计 1 个月，至 4 月 10 日计 2 个月。</p>
             <p class="credit-item-rule">同一申请人为同一学生申报的带教日期不得重叠。带教不同学生时，请分别填写各自的起止日期。</p>
             <div class="credit-entries" data-mentee-rows>{rows}</div>
             <button class="logout-button" type="button" data-mentee-add>添加带教对象</button>
             <div><strong>{total_label}</strong> <output data-mentee-total>—</output></div>
-            <p class="credit-notice" data-mentee-zero hidden>带教积分合计须大于 0 分才能提交。</p>
             <template data-mentee-template>{mentee_fields()}</template>
           </div>'''
 

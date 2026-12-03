@@ -173,7 +173,8 @@ def watermark_layer(watermark):
     return f'<div class="member-watermark" aria-hidden="true">{labels}</div>\n'.encode('utf-8')
 
 
-def authenticated_homepage(site, documents, role, watermark=None, credit_progress=b'', *, username_login=False):
+def authenticated_homepage(site, documents, role, watermark=None, credit_progress=b'', *, username_login=False,
+                           service_duties=b''):
     site = replace_login_section(site, b'')
     controls = ADMIN_LINK + LOGOUT_FORM if role == 'admin' else LOGOUT_FORM
     if username_login:
@@ -205,7 +206,7 @@ def authenticated_homepage(site, documents, role, watermark=None, credit_progres
     team_name = f'<span class="team-name" lang="en">{TEAM_NAME_HTML}</span>'.encode('utf-8')
     former_name = '冯磊课题组'.encode('utf-8')
     documents = re.sub(rb'(?:SEU-PALM )?' + former_name, team_name, documents)
-    return site.replace(b'<!-- LAB_DOCUMENTS -->', credit_progress + documents, 1)
+    return site.replace(b'<!-- LAB_DOCUMENTS -->', service_duties + credit_progress + documents, 1)
 
 
 def login_section(notice, *, username_login=False):
@@ -433,9 +434,15 @@ class LabSite:
         username_login = self.accounts.uses_usernames()
         if session:
             documents = editable_documents(self.data_dir) if self.data_dir is not None else None
+            duties = b''
+            if self.data_dir is not None:
+                try:
+                    duties = (self.data_dir / '课题组管理' / '组内事务分工.html').read_bytes()
+                except FileNotFoundError:
+                    pass
             site = authenticated_homepage(
                 site, documents or self.documents, session.role, session.watermark, self.current_progress(session),
-                username_login=username_login,
+                username_login=username_login, service_duties=duties,
             )
         else:
             site = replace_login_section(site, login_section(notice, username_login=username_login))

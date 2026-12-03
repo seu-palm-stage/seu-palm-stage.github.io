@@ -19,7 +19,7 @@
     updateBounds();
   }
 
-  function completeMonths(start, end) {
+  function serviceMonths(start, end, {roundUp = false} = {}) {
     const [startYear, startMonth, startDay] = start.split('-').map(Number);
     const [endYear, endMonth, endDay] = end.split('-').map(Number);
     const afterEnd = new Date(0);
@@ -30,7 +30,8 @@
     monthEnd.setUTCFullYear(year, month + 1, 0);
     const anniversaryDay = Math.min(startDay, monthEnd.getUTCDate());
     const months = (year - startYear) * 12 + month + 1 - startMonth;
-    return months - Number(afterEnd.getUTCDate() < anniversaryDay);
+    const dayOffset = afterEnd.getUTCDate() - anniversaryDay;
+    return roundUp ? months + Number(dayOffset > 0) : months - Number(dayOffset < 0);
   }
 
   function connectRows(form, kind, connectRow, updateScores) {
@@ -76,7 +77,6 @@
 
   function connectMentees(form) {
     const total = form.querySelector('[data-mentee-total]');
-    const zeroNotice = form.hasAttribute('data-mentee-admin') ? null : form.querySelector('[data-mentee-zero]');
 
     function connectMentee(row, update) {
       connectDates(row, update);
@@ -89,7 +89,6 @@
       const periodsByName = new Map();
       const conflictingRows = new Set();
       let totalMonths = 0;
-      let validRows = 0;
       for (const row of rows) {
         const start = row.querySelector('[data-credit-start]');
         const end = row.querySelector('[data-credit-end]');
@@ -100,10 +99,9 @@
           output.value = '—';
           continue;
         }
-        const months = completeMonths(start.value, end.value);
+        const months = serviceMonths(start.value, end.value, {roundUp: true});
         output.value = `${months} 个月 · ${months / 2} 分`;
         totalMonths += months;
-        validRows += 1;
 
         const name = row.querySelector('[data-mentee-name]').value
           .normalize('NFKC').replace(/[\p{White_Space}\u001c-\u001f]/gu, '').toLowerCase();
@@ -124,14 +122,7 @@
         note.hidden = false;
         row.querySelector('[data-credit-end]').setCustomValidity(note.textContent.trim());
       }
-      if (total) total.value = validRows ? `${totalMonths / 2} 分` : '—';
-      if (!zeroNotice) return;
-
-      const isZero = conflictingRows.size === 0 && validRows > 0 && validRows === rows.length && totalMonths === 0;
-      zeroNotice.hidden = !isZero;
-      if (isZero) {
-        rows[0].querySelector('[data-credit-end]').setCustomValidity(zeroNotice.textContent.trim());
-      }
+      if (total) total.value = totalMonths ? `${totalMonths / 2} 分` : '—';
     }
 
     connectRows(form, 'mentee', connectMentee, updateScores);
@@ -173,7 +164,7 @@
         return;
       }
 
-      const months = completeMonths(start.value, end.value);
+      const months = serviceMonths(start.value, end.value);
       const invalidDuration = requiredMonths ? months !== requiredMonths : months === 0;
       const points = requiredMonths && invalidDuration ? '—' : `${months * rate} 分`;
       total.value = `${months} 个月 · ${points}`;

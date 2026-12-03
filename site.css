@@ -341,6 +341,10 @@ a:focus-visible, button:focus-visible, input:focus-visible, [tabindex]:focus-vis
 .table-wrap tbody th { color: #163d46; font-weight: 700; }
 .members-table :is(th, td):nth-child(-n + 2) { white-space: nowrap; }
 
+#service-duties { margin-block: 1.6rem; }
+#service-duties table { min-width: 0; }
+#service-duties td { white-space: nowrap; }
+
 .service-credit-progress { margin-block: 1.6rem 2rem; }
 .service-credit-progress th[scope="row"],
 .service-credit-progress td:nth-child(6) { white-space: nowrap; }

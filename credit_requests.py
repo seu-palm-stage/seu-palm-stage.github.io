@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Context, Decimal, localcontext
 from fractions import Fraction
 from hashlib import sha256
-from itertools import combinations, groupby
+from itertools import combinations, groupby, tee
 import json
 import re
 import sqlite3
@@ -519,7 +519,7 @@ def _submission_dates(start_date=None, end_date=None):
     return validate_credit_dates(start_date, end_date)
 
 
-def _complete_months(start, end):
+def _duration_months(start, end, *, round_up=False):
     # Use the exclusive end to count a period ending the day before an anniversary.
     if end == date.max:
         year, month, day = end.year + 1, 1, 1
@@ -527,7 +527,10 @@ def _complete_months(start, end):
         exclusive_end = end + timedelta(days=1)
         year, month, day = exclusive_end.year, exclusive_end.month, exclusive_end.day
     months = (year - start.year) * 12 + month - start.month
-    return months - (day < min(start.day, monthrange(year, month)[1]))
+    anniversary_day = min(start.day, monthrange(year, month)[1])
+    if round_up:
+        return months + (day > anniversary_day)
+    return months - (day < anniversary_day)
 
 
 def _monthly_item(item_key):
@@ -544,7 +547,7 @@ def _monthly_duration_points(item, start_date, end_date):
         raise MonthlyDurationError('请选择有效的开始日期和结束日期。') from None
     if end < start:
         raise MonthlyDurationError('结束日期不能早于开始日期。')
-    months = _complete_months(start, end)
+    months = _duration_months(start, end)
     if not months:
         raise MonthlyDurationError('所填服务时段不足一个完整月，本次申请没有可计积分。')
     if item.required_months is not None and months != item.required_months:
@@ -555,7 +558,7 @@ def _monthly_duration_points(item, start_date, end_date):
     return points
 
 
-def _mentee_periods(rows):
+def _mentee_periods(rows, *, round_up=True):
     try:
         rows = iter(rows)
     except TypeError:
@@ -581,7 +584,8 @@ def _mentee_periods(rows):
             raise MentoringCreditError('请选择有效的带教开始和结束日期。') from None
         if end < start:
             raise MentoringCreditError('带教结束日期不能早于开始日期。')
-        periods.append(MenteePeriod(name, start_date, end_date, _complete_months(start, end)))
+        months = _duration_months(start, end, round_up=round_up)
+        periods.append(MenteePeriod(name, start_date, end_date, months))
     if not periods:
         raise MentoringCreditError(_MENTEE_REQUIRED)
     return periods
@@ -591,10 +595,14 @@ def _mentoring_dates(periods):
     return min(period.start_date for period in periods), max(period.end_date for period in periods)
 
 
+def _mentee_snapshot(periods):
+    return json.dumps([asdict(period) for period in periods], ensure_ascii=False, separators=(',', ':'))
+
+
 def _mentoring_points(periods):
     months = sum(period.months for period in periods)
     if not months:
-        raise MentoringCreditError('所填带教时段均不足一个完整月，本次申请没有可计积分。')
+        raise MentoringCreditError('本次申请没有可计的带教积分。')
     points = _from_fixed_units(months * _HALF_POINT_UNITS)
     if points > _MAX_POINTS:
         raise MentoringCreditError('本次带教申请的积分超出可提交范围。')
@@ -668,17 +676,18 @@ def _mentored_publication_rows(rows, item_key):
 def _application_values(
     item_key, requested_points, reason, start_date, end_date, *,
     mentee_rows=None, interview_names=None, mentored_publication=None, mentored_publications=None, manual_points=False,
+    round_up_mentoring=True,
 ):
     mentee_snapshot = interview_snapshot = publication_snapshot = None
     monthly_item = _monthly_item(item_key)
     if monthly_item is not None and not manual_points:
         requested_points = _monthly_duration_points(monthly_item, start_date, end_date)
     elif item_key == MENTOR_MONTHLY and mentee_rows is not None:
-        periods = _mentee_periods(mentee_rows)
+        periods = _mentee_periods(mentee_rows, round_up=round_up_mentoring)
         if not manual_points:
             requested_points = _mentoring_points(periods)
         start_date, end_date = _mentoring_dates(periods)
-        mentee_snapshot = json.dumps([asdict(period) for period in periods], ensure_ascii=False, separators=(',', ':'))
+        mentee_snapshot = _mentee_snapshot(periods)
     else:
         start_date, end_date = _submission_dates(start_date, end_date)
     if item_key == RECRUITMENT_INTERVIEW and interview_names is not None:
@@ -744,6 +753,23 @@ def _replays_application(row, item_key, requested_points, reason, start_date, en
             pass
         else:
             original = (units, original_reason, item_key, original_start, original_end, *((None,) * len(_DETAIL_COLUMNS)))
+            if _matches_original_submission(row, original):
+                return True
+    if item_key == MENTOR_MONTHLY and details.get('mentee_rows') is not None:
+        # A retry may refer to a submission whose partial months were rounded down.
+        try:
+            details['mentee_rows'], legacy_rows = tee(details['mentee_rows'])
+        except TypeError:
+            raise MentoringCreditError(_MENTEE_REQUIRED) from None
+        try:
+            units, original_reason, original_start, original_end, snapshots = _application_values(
+                item_key, requested_points, reason, start_date, end_date,
+                **(details | {'mentee_rows': legacy_rows}), round_up_mentoring=False,
+            )
+        except MentoringCreditError:
+            pass
+        else:
+            original = (units, original_reason, item_key, original_start, original_end, *snapshots)
             if _matches_original_submission(row, original):
                 return True
     units, reason, start_date, end_date, snapshots = _application_values(
@@ -1132,15 +1158,23 @@ class CreditRequests:
 
             _check_detail_items((item_key,), **details)
             old_snapshots = tuple(row[column] for column in _DETAIL_COLUMNS)
-            if keep_item and item_key == MENTOR_MONTHLY and mentee_rows is None and old_snapshots[0] is not None:
+            saved_periods = ()
+            if keep_item and item_key == MENTOR_MONTHLY and old_snapshots[0] is not None:
                 saved_periods, _, _ = _credit_details(old_snapshots)
-                if saved_periods:
+                if mentee_rows is None and saved_periods:
                     start_date, end_date = _mentoring_dates(saved_periods)
             units, reason, start_date, end_date, snapshots = _application_values(
                 item_key, requested_points, reason, start_date, end_date, manual_points=True, **details,
             )
             if keep_item and not any(snapshots):
                 snapshots = old_snapshots
+            elif saved_periods:
+                periods, _, _ = _credit_details(snapshots)
+                saved_by_dates = {(period.name, period.start_date, period.end_date): period for period in saved_periods}
+                updated_periods = [
+                    saved_by_dates.get((period.name, period.start_date, period.end_date), period) for period in periods
+                ]
+                snapshots = (_mentee_snapshot(updated_periods), *snapshots[1:])
             elif not keep_item:
                 _require_item_details(item_key, any(snapshots))
             if start_date is None and (not keep_item or row['start_date'] is not None or row['end_date'] is not None):
