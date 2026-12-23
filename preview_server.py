@@ -231,7 +231,7 @@ def login_section(notice, *, username_login=False):
   </section>'''.encode('utf-8')
 
 
-def password_page(title, notice, form=''):
+def password_page(title, notice, form='', *, signed_in=False):
     message = f'<p class="credit-notice" role="status">{escape(notice)}</p>' if notice else ''
     return f'''<!doctype html>
 <html lang="zh-CN">
@@ -253,7 +253,7 @@ def password_page(title, notice, form=''):
     <div class="document-body">
       {message}
       {form}
-      <p><a href="{LOGIN_PAGE}" rel="noreferrer">返回登录</a></p>
+      <p><a href="{'/' if signed_in else LOGIN_PAGE}" rel="noreferrer">{'返回组内首页' if signed_in else '返回登录'}</a></p>
     </div>
   </main>
 </body>
@@ -488,7 +488,8 @@ class LabSite:
             query = environ.get('QUERY_STRING', '')
             if path == '/forgot-password':
                 notice = '请先通过绑定邮箱设置个人密码。' if query == 'initial=1' else ''
-                return self.forgot_password_page(notice)
+                contact = self.accounts.recovery_contact(self.current_session(environ))
+                return self.forgot_password_page(notice, contact=contact)
             match = re.fullmatch(r'token=([A-Za-z0-9_-]{43})', query)
             return self.reset_password_page(match[1] if match else '')
         if path not in {
@@ -598,36 +599,45 @@ class LabSite:
             return self.reset_password(fields)
         return self.login(environ, fields)
 
-    def forgot_password_page(self, notice='', status=HTTPStatus.OK):
+    def forgot_password_page(self, notice='', status=HTTPStatus.OK, *, contact=None, extra=()):
+        title = '修改密码' if contact else '找回或修改密码'
+        help_text = '' if contact else '<p>忘记绑定邮箱？请联系管理员核对。</p>'
         if self.mail_sender is None:
-            content = password_page('找回或修改密码', '邮件服务尚未配置，请联系管理员。')
+            details = f'<p>绑定邮箱：{escape(contact[1])}</p>' if contact else help_text
+            content = password_page(title, '邮件服务尚未配置，请联系管理员。', details, signed_in=bool(contact))
+        elif status == HTTPStatus.TOO_MANY_REQUESTS:
+            content = password_page(title, notice, help_text, signed_in=bool(contact))
         else:
-            content = password_page('找回或修改密码', notice, '''
+            username_attr = f'value="{escape(contact[0])}" readonly' if contact else 'required'
+            email_attr = f'value="{escape(contact[1])}" readonly' if contact else 'required'
+            form = f'''
               <form action="/forgot-password" method="post" class="credit-form">
                 <label for="reset-username">账号</label>
                 <input id="reset-username" name="username" autocomplete="username"
-                       autocapitalize="none" maxlength="40" required>
+                       autocapitalize="none" maxlength="40" {username_attr}>
                 <label for="reset-email">绑定邮箱</label>
-                <input id="reset-email" name="email" type="email" autocomplete="email" maxlength="254" required>
+                <input id="reset-email" name="email" type="email" autocomplete="email" maxlength="254" {email_attr}>
                 <button class="logout-button credit-primary" type="submit">发送重置链接</button>
-              </form>''')
-        return self.answer(status, content)
+              </form>{help_text}'''
+            content = password_page(title, notice, form, signed_in=bool(contact))
+        return self.answer(status, content, extra=extra)
 
     def request_password_reset(self, environ, fields):
         if set(fields) != {'username', 'email'}:
             return self.answer(HTTPStatus.BAD_REQUEST)
+        contact = self.accounts.recovery_contact(self.current_session(environ))
         if self.mail_sender is None:
-            return self.forgot_password_page(status=HTTPStatus.SERVICE_UNAVAILABLE)
-        username = fields['username'].strip()[:40].lower()
-        allowed, retry_after = self.allow_login(environ.get('REMOTE_ADDR', ''), f'recovery:{username}')
+            return self.forgot_password_page(status=HTTPStatus.SERVICE_UNAVAILABLE, contact=contact)
+        username, email = contact or (fields['username'], fields['email'])
+        limit_name = username.strip()[:40].lower()
+        allowed, retry_after = self.allow_login(environ.get('REMOTE_ADDR', ''), f'recovery:{limit_name}')
         if not allowed:
-            return self.answer(HTTPStatus.TOO_MANY_REQUESTS,
-                               password_page('找回或修改密码', '尝试次数过多，请稍后再试。'),
-                               extra=(('Retry-After', str(retry_after)),))
-        recipient = self.accounts.request_password_reset(fields['username'], fields['email'])
+            return self.forgot_password_page('尝试次数过多，请稍后再试。', HTTPStatus.TOO_MANY_REQUESTS,
+                                             contact=contact, extra=(('Retry-After', str(retry_after)),))
+        recipient = self.accounts.request_password_reset(username, email)
         if recipient:
             self.mail_executor.submit(self.send_reset_link, *recipient)
-        return self.forgot_password_page('如果账号和绑定邮箱匹配，重置链接会发送至该邮箱。请检查收件箱和垃圾邮件。')
+        return self.forgot_password_page('如果账号和绑定邮箱匹配，重置链接会发送至该邮箱。请检查收件箱和垃圾邮件。', contact=contact)
 
     def send_reset_link(self, email, token):
         url = f'{self.origin}/reset-password?{urlencode({"token": token})}'

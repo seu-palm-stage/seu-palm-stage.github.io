@@ -213,6 +213,22 @@ class Accounts:
                 )
             }
 
+    def recovery_contact(self, session) -> tuple[str, str] | None:
+        if session is None:
+            return None
+        with self.connect() as db:
+            if session.role == 'student':
+                return db.execute(f'''
+                    SELECT username, email FROM students
+                    WHERE account_key = ? AND enabled = 1 AND {_STUDENT_AUTH_CONFIGURED}
+                ''', (session.student_key,)).fetchone()
+            if session.role == 'admin':
+                return db.execute('''
+                    SELECT username, email FROM administrator
+                    WHERE id = 1 AND name = ? AND username IS NOT NULL AND email IS NOT NULL
+                ''', (session.name,)).fetchone()
+        return None
+
     def change_student_access(self, account_key, enabled):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
