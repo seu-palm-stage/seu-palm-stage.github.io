@@ -173,6 +173,13 @@ def watermark_layer(watermark):
     return f'<div class="member-watermark" aria-hidden="true">{labels}</div>\n'.encode('utf-8')
 
 
+def rename_frontier_direction(match):
+    row = match.group()
+    if '重要前沿方向'.encode('utf-8') not in row:
+        return row
+    return row.replace(b'Agentic Robots', b'Robot-Use Agents (RUA)', 1)
+
+
 def authenticated_homepage(site, documents, role, watermark=None, credit_progress=b'', *, username_login=False,
                            service_duties=b''):
     site = replace_login_section(site, b'')
@@ -206,6 +213,7 @@ def authenticated_homepage(site, documents, role, watermark=None, credit_progres
     team_name = f'<span class="team-name" lang="en">{TEAM_NAME_HTML}</span>'.encode('utf-8')
     former_name = '冯磊课题组'.encode('utf-8')
     documents = re.sub(rb'(?:SEU-PALM )?' + former_name, team_name, documents)
+    documents = re.sub(rb'<tr\b[^>]*>.*?</tr>', rename_frontier_direction, documents, flags=re.I | re.S)
     return site.replace(b'<!-- LAB_DOCUMENTS -->', service_duties + credit_progress + documents, 1)
 
 
